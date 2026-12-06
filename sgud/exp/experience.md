@@ -41,3 +41,15 @@
 - 變異驗證 14 式＋對照組於 `./tmp/dx410/mut/<名>/` 之副本執行(副本在 repo 之下,Node 自上層解析 `node_modules`,無須連結),14 式皆殺、對照組全綠:判輸出 8 式(success 優先、空/未知輸出視為成功、回顯其餘輸出、失敗碼、`error:` 改包含比對、`success` 改包含比對、取最後一個 `error:`、不 trim)與驗檔 3 式(`size >= 0`、訊息回顯路徑、讀不到視為有效)由單元測試殺;不給 `codeCmd`、略過判輸出、略過驗檔 3 式由真 Word 案殺.未做「拔除 `isFile()`」一式(資料夾之 `size` 在 NTFS 上為 0,可能為等價變異,未實測).
 - 新檔以 Write 寫成 LF,須轉 CRLF(`.editorconfig`: `end_of_line = crlf`;既有檔經 Edit 會保留 CRLF);轉換用 `./tmp/` 內暫存腳本,只處理指名之檔.
 - wsemi 1.9.64 起 `E_OFFLINE_MISSING` 之訊息只列檔名並指向「this error 之 `missing` 欄位」,但 `WDocx2html()` 以字串 reject、無此欄位,透傳會誤導,故該碼之字串由包裝自組(只含檔名與「呼叫 `ensureBins()` 讀 `err.missing[]`」);測試改驗 `err.missing[]` 欄位與「訊息不含 sha256、路徑」(原案之 `<W_BIN_MIRROR>/…` 提示改以有鏡像之案驗 `mirrorPath`),字串案另於同環境呼叫 `WDocx2html.ensureBins()` 驗其 `err.missing[0].cachePath`;包裝之 2 式變異(字串夾帶快取路徑、改回透傳)皆被字串案殺.
+
+## 入口檢測與輸出保護(2026-12-06,wh916,規則 R-INPUT)
+
+- 範本為同族 w-docx2pdf(dp916、dp916b)與 w-docx-split(ds916)之 `src/chkInput.mjs` 與替身測試;本套件之執行檔取自 `ensureBins` 清單(同 w-docx-split),替身作法為「模擬安裝夾(複製 `src/*.mjs`、清單改為替身 exe 之 sha256 與大小)＋本機鏡像＋`W_BIN_CACHE`/`W_BIN_OFFLINE`」,以 Windows 內建 `csc.exe` 編 C# 替身(`test/tools/fakeDocx2html.mjs`).替身模擬 Word 之 `SaveAs2` 於無副檔名時追加 `.htm`,使無副檔名之案不需 Word 即可測.
+- **別名毀檔之實測結果與預期相反**: 任務書預期 `fpOut` 為 `fpIn` 之別名(UNC 管理分享等)會毀 `fpIn`(ds916 於 w-docx-split 實測 UNC 別名會被覆寫).本套件以真 Word 對現行 exe 實測 14 種別名(同字串、大小寫、`\\?\`、UNC 管理分享 4 種、8.3 短名 3 種、junction 2 種、硬連結、隱含 `.htm`),**全部由 Word 自行拒絕、`fpIn` 位元不變**.機轉推論: `docx2html.py` 以唯讀開啟 `fpIn` 後對**同一個 Document 物件** `SaveAs2`,Word 以檔案身分判為同檔(錯誤碼 `-2146821994`「不相容的檔案類型及副檔名」,8.3 短名輸出為 `24836`「檔案已在別處開啟」,`\\?\` 輸出為 `36966`「指令失敗」,隱含 `.htm` 為「唯讀檔案無法儲存」);w-docx-split 之分割器是**另開新文件**再 `SaveAs2` 到輸出夾,故不受此保護.結論: 別名風險取決於「`SaveAs2` 之物件是否為被開啟之輸入文件」.入口檢測仍採(提前失敗、不啟動 Word、不依賴 exe 版本),修前紅以替身 exe(直接寫出)示 JS 層原無防線.探測腳本不在 repo,作法: 於 `./tmp/` 夾具內逐案以 `WDocx2html` 轉檔,記 `fpIn` 之雜湊與檔頭、結果、殘留 WINWORD、可見視窗.
+- Word 對 `fpOut` 副檔名: 無副檔名才追加 `.htm`;`out.txt` 等其他副檔名原樣保留,內容為 HTML(實測 `out.txt` 開頭為 `<html>`).
+- **`Font.Grow()` 之階數(上限 180 之依據)**: 以隱藏之自有實例、空白文件實測,起始字級 1、11、72、500、1600 pt 各需 179、169、157、114、4 次達字級上限 1638 pt,其後再呼叫字級不變;階梯為 1~12 逐 1 pt、14~28 逐 2 pt、28→36→48→72、其後逐 10 pt 至 1630、末步 1638;180 次呼叫約 3 秒.混合字級之文件未另行實測(各段字級皆不小於 Word 之最小字級 1 pt,故 179 次為上界之推論).
+- 「輸出檔須為本次所寫」之取捨(R-CONVERT-RESULT-01 規則 6): 曾考慮①暫存再取代(使 Word 產生之 `<fpOut>_files` 等相對引用與輸出位置改變,且「失敗時不動舊檔」之既有處置已滿足)②入口拒無副檔名(改變已定處置)③轉檔前記錄狀態戳(採用).狀態戳須含修改時間: 舊檔與新輸出同內容同大小、同 ino 就地覆寫時,只有修改時間分得出(單元案以 `utimes` 設舊檔為 2020 年驗證,拿掉修改時間之變異被殺).
+- 工具: `quiet-run --lock-word` 跑真 Word;`mutcheck` 對本輪改動行機械變異(只取非 Word 之單元測試檔,見報告);`mutcheck` 執行期間於同一工作樹改其他檔(README、sgud)會使其結束時 `git status` 前後不同而離開碼 4(src 已以 sha256 還原),須等它跑完再改文件.
+- 兩層互為備援者(字串層與身分層)之單獨鑑別: 於 `chkInput` 加可注入之 `fsx`(只供 `getFileId`),測試以 `ino` 為 0 之替身使身分層不判,字串層才單獨受驗(外審與自選變異 W11 皆指出「拿掉字串層 `includeSelf` 仍全綠」);同法驗「不存在之 `fpOut` 之身分 `''` 不得等於 `fpIn` 之身分 `''`」.
+- 探測 8.3 **資料夾**名須用 `FileSystemObject.GetFolder(...).ShortPath`(`GetFile` 對資料夾失敗而回空字串,`path.join('', 'x')` 變成相對路徑,探測誤測了另一個檔); 真 Word 實測 8.3 資料夾名別名亦由 Word 自行拒絕.
+- 外審(Console 免費 deepseek 額度用盡 → Go 方案 `deepseek-v4.1-flash`)提出之「`dist/` 為舊版」屬誤報(`dist/` 於發布時自動產製,以暫存建置之 UMD 驗證 `chkInput` 入口檢測可載入且生效).

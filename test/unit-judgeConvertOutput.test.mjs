@@ -1,7 +1,7 @@
 import fs from 'fs'
 import path from 'path'
 import assert from 'assert'
-import judgeConvertOutput, { judgeConvertFile } from '../src/judgeConvertOutput.mjs'
+import judgeConvertOutput, { judgeConvertFile, getFileStamp } from '../src/judgeConvertOutput.mjs'
 
 
 //純函數測試(不需Word): docx2html.exe不論成敗離開碼皆為0, 成敗只能依輸出判定(R-CONVERT-RESULT-01)
@@ -21,6 +21,13 @@ describe('judgeConvertOutput', function() {
             assert.strict.equal(judgeConvertOutput('Word instance is kept since 1 document(s) opened by another client\r\nsuccess\r\n').ok, true)
             assert.strict.equal(judgeConvertOutput('success\r\nWord instance is kept since its documents can not be checked\r\n').ok, true)
             assert.strict.equal(judgeConvertOutput('\r\n\r\n  success  \r\nanother line\r\n').ok, true)
+        })
+
+        it('splits the output into lines at a bare "\\n" as well (an LF-only note before the success line, or before an error line)', function() {
+            assert.strict.deepStrictEqual(judgeConvertOutput('noise\nsuccess\n'), { ok: true, msg: '' })
+            assert.strict.deepStrictEqual(judgeConvertOutput('note A\nnote B\nsuccess'), { ok: true, msg: '' })
+            assert.strict.deepStrictEqual(judgeConvertOutput('noise\nerror: x\nsuccess\n'), { ok: false, msg: `${prefix}x` })
+            assert.strict.deepStrictEqual(judgeConvertOutput('noise\r\nsuccess\n'), { ok: true, msg: '' })
         })
 
         it('counts only lines that start with "error:" (a note that merely mentions "error:" does not fail a success)', function() {
@@ -158,6 +165,50 @@ describe('judgeConvertFile', function() {
             })
             assert.strict.deepStrictEqual(r, { ok: false, msg: msgNo }, String(typeof v))
         }
+    })
+
+    describe('with the stamp of fpOut taken before the conversion (R-CONVERT-RESULT-01 rule 4: fpOut must be written by this conversion)', function() {
+
+        it('judges a non-empty file whose stamp is unchanged as failure: it is an old file, not this conversion\'s output', function() {
+            let fp = path.join(fdt, 'stale.html')
+            fs.writeFileSync(fp, 'old content')
+            let stamp = getFileStamp(fp)
+            assert.strict.notEqual(stamp, '')
+            assert.strict.deepStrictEqual(judgeConvertFile(fp, stamp), { ok: false, msg: msgNo })
+            assert.strict.deepStrictEqual(judgeConvertFile(fp), { ok: true, msg: '' }) //不給狀態戳時只驗存在與非空
+        })
+
+        it('judges the file as ok once its content, size or modified time differs from the stamp', function() {
+            let fp = path.join(fdt, 'rewritten.html')
+            fs.writeFileSync(fp, 'abc')
+            let stamp = getFileStamp(fp)
+
+            //只有修改時間不同(同ino, 同大小): 內容與大小皆同之重寫仍須判為本次所寫
+            let st = fs.statSync(fp)
+            fs.utimesSync(fp, st.atime, new Date(st.mtimeMs + 5000))
+            assert.strict.equal(getFileStamp(fp) !== stamp, true)
+            assert.strict.deepStrictEqual(judgeConvertFile(fp, stamp), { ok: true, msg: '' })
+
+            //大小不同
+            let stamp2 = getFileStamp(fp)
+            fs.writeFileSync(fp, 'abcdef')
+            assert.strict.deepStrictEqual(judgeConvertFile(fp, stamp2), { ok: true, msg: '' })
+        })
+
+        it('does not apply the stamp when it is empty (the file did not exist before) or not a string', function() {
+            let fp = path.join(fdt, 'ok.html')
+            for (let v of ['', undefined, null, 0, {}]) {
+                assert.strict.deepStrictEqual(judgeConvertFile(fp, v), { ok: true, msg: '' }, String(typeof v))
+            }
+        })
+
+        it('still fails closed on a missing, empty or folder output whatever the stamp is', function() {
+            let stamp = getFileStamp(path.join(fdt, 'one.html'))
+            for (let name of ['missing.html', 'empty.html', 'asdir.html']) {
+                assert.strict.deepStrictEqual(judgeConvertFile(path.join(fdt, name), stamp), { ok: false, msg: msgNo }, name)
+            }
+        })
+
     })
 
 })

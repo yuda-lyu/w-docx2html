@@ -1,5 +1,6 @@
 import fs from 'fs'
 import path from 'path'
+import crypto from 'crypto'
 import { spawnSync } from 'child_process'
 import w from 'wsemi'
 import assert from 'assert'
@@ -75,6 +76,31 @@ describe('WDocx2html', function() {
         let fpCached = path.join(fdCache, manifest.pkg, entry.sha256, entry.name)
         assert.strict.equal(fs.existsSync(fpCached), true)
         assert.strict.equal(fs.statSync(fpCached).size, entry.size)
+    })
+
+    //execFontGrow以數字字串給(R-INPUT-04): 交給exe者為轉換後之數值, 故'1'與1同樣放大字型(改前原樣交出, exe以isinstance(int)判斷而不放大)
+    //  前提: 不放大(0)之輸出與放大1次之輸出不同(docoutTrue.html為放大1次之輸出), 否則本案無鑑別力
+    it('convert with execFontGrow given as the numeric string "1" grows the font like 1 (the converter gets a number)', async function() {
+        let fpOut1 = `./test/docout-grow-str.html`
+        let fpOut0 = `./test/docout-grow-zero.html`
+        let r1 = null
+        let r0 = null
+        try {
+            await WDocx2html(fpIn, fpOut1, { execFontGrow: '1' })
+            await WDocx2html(fpIn, fpOut0, { execFontGrow: 0 })
+            r1 = fs.readFileSync(fpOut1, 'utf8')
+            r0 = fs.readFileSync(fpOut0, 'utf8')
+        }
+        finally {
+            fs.rmSync(fpOut1, { force: true })
+            fs.rmSync(fpOut0, { force: true })
+            for (let fn of ['docout-grow-str_files', 'docout-grow-zero_files']) {
+                fs.rmSync(path.join('./test', fn), { recursive: true, force: true })
+            }
+        }
+        let rr = fs.readFileSync(fpOutTrue, 'utf8')
+        assert.strict.equal(r0 !== rr, true, 'premise: growing 0 times must differ from growing once')
+        assert.strict.equal(r1, rr)
     })
 
 })
@@ -606,6 +632,50 @@ describe('WDocx2html when docx2html.exe fails internally', function() {
         assert.strict.equal(rv.err.includes('output file was not generated or is empty'), true, rv.err)
         assert.strict.equal(fs.existsSync(fpOut), false)
         assert.strict.deepEqual([], await waitWordGone(newPids()))
+        assert.strict.deepEqual([], await watch.visibleSince(iw))
+    })
+
+    it('rejects "[E_CONVERT_FAILED] ..." when fpOut has no extension and a non-empty old file of the same name exists (Word writes "<fpOut>.htm", the exe reports success; the old file must not pass as the output)', async function() {
+        this.timeout(180000)
+        let iw = watch.lines.length
+        let fpIn = path.resolve('./test/docin.docx')
+        let fpOut = path.resolve(path.join(fdOut, 'noext-stale'))
+        fs.writeFileSync(fpOut, staleText)
+        let rv = await conv(fpIn, fpOut, { execFontGrow: 0 })
+
+        //前提: 轉檔器本身成功(Word另存為<fpOut>.htm, 內容有效); 本案驗的是舊檔不被當成本次之輸出(改前此案回ok而呼叫端讀到舊檔)
+        assert.strict.equal(fs.existsSync(`${fpOut}.htm`) && fs.statSync(`${fpOut}.htm`).size > 0, true)
+        assertRejected(rv, fpIn, fpOut)
+        assert.strict.equal(rv.err.includes('output file was not generated or is empty'), true, rv.err)
+        assert.strict.equal(fs.readFileSync(fpOut, 'utf8'), staleText) //舊檔不被刪除或改寫
+        assert.strict.deepEqual([], await waitWordGone(newPids()))
+        assert.strict.deepEqual([], await watch.visibleSince(iw))
+    })
+
+    it('rejects at the entry, without starting Word and with fpIn unchanged, when fpOut is another name of fpIn (same path, case, UNC administrative share, hard link)', async function() {
+        this.timeout(180000)
+        let iw = watch.lines.length
+        let msgSame = 'invalid fpOut: must not be fpIn or a path under it'
+
+        //fpIn為夾具內之副本(改前此案由Word自行拒絕且fpIn不變; 入口檢測不依賴Word之判定與執行檔版本)
+        let fpIn = path.resolve(path.join(fdIn, 'alias.docx'))
+        fs.copyFileSync('./test/docin.docx', fpIn)
+        let shaIn = crypto.createHash('sha256').update(fs.readFileSync(fpIn)).digest('hex')
+        let fpLink = path.join(fdOut, 'alias-link.html')
+        fs.linkSync(fpIn, fpLink)
+        let fpUnc = `\\\\localhost\\${fpIn[0]}$${fpIn.slice(2)}`
+        let outs = [fpIn, fpIn.toUpperCase(), fpLink]
+        if (fs.existsSync(fpUnc)) {
+            outs.push(fpUnc) //本機之管理分享可達時
+        }
+        for (let o of outs) {
+            let t0 = Date.now()
+            let rv = await conv(fpIn, o, { execFontGrow: 0 })
+            assert.strict.deepEqual([rv.r, rv.err], [null, msgSame], o)
+            assert.strict.equal(Date.now() - t0 < 3000, true, `${o} returned after ${Date.now() - t0} ms (Word was started?)`)
+            assert.strict.equal(crypto.createHash('sha256').update(fs.readFileSync(fpIn)).digest('hex'), shaIn, `${o} fpIn was changed`)
+            assert.strict.deepEqual([], newPids(), `${o} Word was started`)
+        }
         assert.strict.deepEqual([], await watch.visibleSince(iw))
     })
 

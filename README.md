@@ -50,7 +50,35 @@ test()
     })
 ```
 
+## 輸入參數
+
+`WDocx2html(fpIn, fpOut, opt)`：參數於入口一次檢測完畢，全部先於任何副作用（建資料夾、取得執行檔、啟動 Word）；失敗以固定說明字串 reject，**不回顯傳入之值**。
+
+| 參數 | 說明 |
+|---|---|
+| `fpIn` | 輸入之 docx 檔位置，須為既存之檔案（連結不算）。 |
+| `fpOut` | 輸出之 html 檔位置，須為可寫入之檔案路徑：非空白、不含 NUL、不以分隔字元結尾、最末段為合法之 Windows 檔名（拒 `.`、`..`、尾端點或空白、保留裝置名、含冒號等字元如 `x.html::$DATA`）、非 `\\.\` 等裝置命名空間寫法；已存在者須為一般檔案（資料夾、符號連結、junction 不可；硬連結視為一般檔案，但與 `fpIn` 為同一檔者見下）；上層資料夾不存在時自動建立。**請給 `.html` 或 `.htm` 副檔名**：無副檔名時 Word 另存為 `<fpOut>.htm`，視為失敗。路徑於呼叫當下依工作目錄固定為絕對路徑。 |
+| `opt.execFontGrow` | 全文件放大字型次數，0 至 180 之整數或值為整數之數字字串（如 `'2'`），預設 0；非整數或超出範圍者視為未給（不放大）。交給轉換程式者一律為轉換後之數值。上限 180 之依據：Word 之 `Font.Grow()` 自最小字級 1 pt 起 179 次即達字級上限 1638 pt，其後再呼叫無效果。`opt` 須為一般物件，否則其中之鍵視為未給。 |
+
+`fpOut` **不得為 `fpIn` 或其別名**，否則入口即以 `invalid fpOut: must not be fpIn or a path under it` reject（不啟動 Word）。判定分兩層：
+
+- 路徑字串層：同一路徑之各種寫法（大小寫、`/` 與 `\`、`.` 與 `..`、相對路徑、`\\?\` 寫法）與 `fpIn` 之下之路徑；`fpOut` 不存在時只有這一層可判。
+- 檔案身分層：`fpOut` 已存在時，以跟隨連結之 `dev:ino` 比對是否與 `fpIn` 為同一檔，擋下字串層看不出之別名（UNC 管理分享 `\\localhost\C$\…`、8.3 短名、經 junction 之資料夾、硬連結、符號連結）。限制：檔案系統不提供 `ino` 者此層不判；`fpOut` 無副檔名而 Word 實寫之 `<fpOut>.htm` 即 `fpIn` 之別名不判（實測 Word 自行拒絕、`fpIn` 不變）；磁碟區層級之複本（陰影複本、整顆複製之磁碟）可能識別碼相同而被誤判為同一檔。
+
+實測（Word 16.0，現行 `docx2html.exe` 先以唯讀開啟 `fpIn` 再對同一文件 `SaveAs2`）：上列別名 Word 皆自行拒絕、`fpIn` 不變；入口檢測使失敗提前且不依賴 Word 之判定與執行檔之版本。
+
+`fpOut` 已存在且非本次所寫者（例：`fpOut` 無副檔名而同名舊檔非空，Word 實寫 `<fpOut>.htm`）以轉檔前後之狀態戳（`dev`、`ino`、大小、修改時間）相同判出，reject `[E_CONVERT_FAILED] output file was not generated or is empty`；本套件不刪除也不改寫舊檔。限制：轉檔前後狀態戳完全相同（同 `ino`、同大小、同修改時間）之覆寫無從分辨而會被誤判為「非本次所寫」；NTFS 之修改時間為 100 奈秒精度，實務上不發生，但時間戳精度粗之檔案系統（如 FAT／exFAT 之 2 秒）上，於同一時間刻度內以同大小之輸出覆寫既有檔可能被誤拒（此時輸出實已寫出）。
+
 ## Breaking changes
+
+### 入口檢測與輸出保護（下一版）
+
+- **訊息字面**：參數檢測失敗之說明字串改為固定詞彙、不回顯傳入之值：`fpIn[…] does not exist` → `invalid fpIn: must be an existing file`（空值或非字串為 `invalid fpIn: must be a non-empty string`，純空白為 `must be a non-blank string`，含 NUL 為 `must not contain a NUL character`）；`fpOut[…] is not an effective string` → `invalid fpOut: must be a non-empty string`（`fpOut` 同上三種）。依字面比對訊息之呼叫端須改。
+- **`fpOut` 改為入口檢測**：純空白、含 NUL、以分隔字元結尾、最末段非合法 Windows 檔名（`.`、`..`、尾端點或空白、保留裝置名、含冒號等字元）、裝置命名空間寫法（`\\.\`、`\\?\Volume{…}`）→ `invalid fpOut: must be a file path`；已存在之資料夾、符號連結或 junction → `invalid fpOut: must be a file or not exist`。原放行（純空白、NUL 等只驗 `isestr`），多半轉檔後才失敗或寫到非預期處。
+- **`fpOut` 為 `fpIn` 或其別名** → 入口即拒（`invalid fpOut: must not be fpIn or a path under it`，不啟動 Word；原由 Word 自行拒絕而回 `[E_CONVERT_FAILED] …`，`fpIn` 不變）。
+- **`opt.execFontGrow`**：`'2'` 等數字字串原不放大（原樣交 exe，exe 以 `isinstance(int)` 判斷），現放大 2 次；超出 0 至 180（含 `1e20`，原使 exe 之迴圈實際上不結束，`execProcess` 未設逾時）、非整數、`Infinity` 視為未給（不放大）；非一般物件之 `opt` 不讀其中之鍵。
+- **建立 `fpOut` 所在資料夾失敗**：原被忽略（其後以 `[E_CONVERT_FAILED] …` 或其他訊息收場），現 reject `Error`（`message` 固定為 `failed to create the output folder`，系統錯誤碼在 `code`）；這是本函數唯一 reject 之 Error 物件，其餘仍為字串。
+- **`fpOut` 無副檔名而同名舊檔非空**：原回 `'ok'` 而呼叫端讀到舊檔，現 reject `[E_CONVERT_FAILED] output file was not generated or is empty`；轉出至既有之 `.html` 檔（覆蓋）不受影響。
 
 ### 轉換失敗改為 reject（下一版）
 
