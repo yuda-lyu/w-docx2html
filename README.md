@@ -8,8 +8,25 @@ A tool for docx2html.
 [![npm download](https://img.shields.io/npm/dm/w-docx2html.svg)](https://npmjs.org/package/w-docx2html) 
 [![jsdelivr download](https://img.shields.io/jsdelivr/npm/hm/w-docx2html.svg)](https://www.jsdelivr.com/package/npm/w-docx2html)
 
-## Documentation
-To view documentation or get support, visit [docs](https://yuda-lyu.github.io/w-docx2html/global.html).
+## 定位
+以Word把docx文件轉為html檔之Windows工具
+
+## 何時用 / 不適用
+- 適用:要把 docx 轉為 html 檔(Word 之「篩選過的網頁」格式)
+- 適用:轉出時一併放大全文字級(`opt.execFontGrow`)
+- 不適用:非 Windows,或未安裝 Microsoft Word 之機器
+- 不適用:需單一自足 html 檔者(文件內之圖片由 Word 另存於附屬資料夾)
+- 不適用:轉 pdf 請用 w-docx2pdf;Markdown 轉 html 請用 w-md2html;html 轉 docx 請用 w-html2docx
+
+## API 一覽
+<!-- wpt:api:start files=WDocx2html.mjs,ensureBins.mjs -->
+
+| 名稱 | 參數 | 說明 |
+| --- | --- | --- |
+| WDocx2html | fpIn, fpOut, [opt], [opt.execFontGrow] | 以Microsoft Word將Docx檔轉為Html檔 |
+| ensureBins | [opt] | 取得本套件之外部執行檔docx2html.exe: 首次使用時下載(或自鏡像取得)並以bin/manifest.json之SHA-256與大小校驗, 之後自快取取得(亦校驗) |
+
+<!-- wpt:api:end -->
 
 ## Core
 > `w-docx2html` is based on the `win32com` in `python`, and only run in `Windows`.
@@ -42,6 +59,25 @@ async function test() {
     // => ok
 
     w.fsDeleteFile(fpOut)
+
+}
+test()
+    .catch((err) => {
+        console.log('catch', err)
+    })
+```
+
+## 用法
+前置條件:Windows 且已安裝 Microsoft Word;`docx2html.exe` 於首次轉檔時自動下載,離線部署見〈外部執行檔〉.`fpOut` 請給 `.html` 或 `.htm` 副檔名.
+
+```js
+import WDocx2html from 'w-docx2html'
+
+async function test() {
+
+    let r = await WDocx2html('./in.docx', './out.html', { execFontGrow: 1 })
+    console.log(r)
+    // => ok
 
 }
 test()
@@ -151,3 +187,6 @@ test()
         console.log('catch', err)
     })
 ```
+
+## Documentation
+To view documentation or get support, visit [docs](https://yuda-lyu.github.io/w-docx2html/global.html).

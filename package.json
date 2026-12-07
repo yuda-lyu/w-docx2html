@@ -1,12 +1,13 @@
 {
   "name": "w-docx2html",
-  "version": "1.0.83",
+  "version": "1.0.84",
+  "description": "以Word把docx文件轉為html檔之Windows工具",
   "main": "dist/w-docx2html.umd.js",
   "dependencies": {
-    "wsemi": "^1.9.106"
+    "wsemi": "^1.9.107"
   },
   "devDependencies": {
-    "w-package-tools": "^1.1.36"
+    "w-package-tools": "^1.1.37"
   },
   "scripts": {
     "test": "mocha --parallel \"test/*.test.mjs\" --timeout 180000",
@@ -23,7 +24,10 @@
     "docx",
     "html",
     "windows",
-    "nodejs"
+    "nodejs",
+    "word",
+    "docx2html",
+    "docx轉html"
   ],
   "author": "yuda-lyu(semisphere)",
   "license": "MIT"
