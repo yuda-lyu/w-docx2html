@@ -82,6 +82,7 @@
 | R-WORD-03 | 例外路徑不殘留:`Visible`/`DisplayAlerts` 之設定與轉檔同在 `try` 內,任何例外(含開檔失敗、`SaveAs2` 失敗)皆經 `finally` 之 `closeOwnWord` | `docx2html` | ③ |
 | R-WORD-04 | 輸入檔以唯讀開啟 `Documents.Open(fpIn, False, not isSamePath(fpIn, fpOut))`(位置參數依序為 FileName,ConfirmConversions,ReadOnly);轉檔器只 `SaveAs2` 至 `fpOut`.why:各轉檔各一個實例,兩轉檔以可寫方式同開同一檔時,後開者跳出「檔案使用中」對話框(可見)而停住(實測;DisplayAlerts=False 擋不住).**例外**:`fpOut` 即輸入檔時可寫開啟(同範本之同檔例外);於 Word 16.0 此情境改前即回報 error(儲存與開啟中之檔同名,`-2146821994`),唯讀開啟亦同一 error,故例外在本機不可觀察(等價變異),保留以維持改前語意.限制:唯讀只解此鎖檔情境,編碼、密碼、修復、安全警告等互動仍可能出現(改前即有) | `docx2html`,`isSamePath` | ②(同一輸入檔同時,錯開 1.5 秒,交錯);⑤(保留測試) |
 | R-WORD-05 | 不開可見視窗:`app.Visible = False`,`app.DisplayAlerts = False`;測試中扮演他行程之 Word 亦一律隱藏 | `docx2html`,`test/tools/wordInstance.mjs` | 全組 |
+| R-WORD-07 | 〈不開可見視窗〉之測試判準(2026-12-22,自 w-docx2pdf 之 R-WORD-07 移植;屬測試規則,產品不變;編號與同族套件一致):**可見視窗看門狗不得在「首次見到」即結束自動化實例**.看門狗(`startVisibleWordWatch`)首次見到視窗只記 `VISIBLE`;同一視窗連續可見達 `killAfterMs`(預設 5 秒)才記 `STUCK`,屬自動化實例(命令列含 `/Automation`)者此時才結束並記 `KILLED`;`visibleSince` 只回報「Word 主視窗(類別 `OpusApp`)一出現即算」與「`STUCK`／`KILLED`」.why:Word 轉檔時偶發閃出約 13～223 毫秒即自行消失之訊息框(類別 `NUIDialog`),輪詢恰看見即結束正在轉檔之實例,使轉檔失敗或轉檔器停住;閃現是否被看見取決於輪詢相位與負載,不可作斷言依據 | `test/tools/wordInstance.mjs` 之 `startVisibleWordWatch` | 〈Word instance isolation〉全組(皆經看門狗) |
 
 盤點指令:
 
