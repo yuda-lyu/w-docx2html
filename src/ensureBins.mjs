@@ -11,6 +11,7 @@ let pkgRoot = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..')
  * 取得本套件之外部執行檔docx2html.exe: 首次使用時下載(或自鏡像取得)並以bin/manifest.json之SHA-256與大小校驗, 之後自快取取得(亦校驗)
  *
  * 規格: 外部執行檔之存放下載校驗與離線(制式規格)§6; 實作為wsemi之fsEnsureBins, 本套件不另寫下載、快取、鏡像、校驗
+ * 同一行程內同時取得同一執行檔者只下載一次, 其進度(opt.onProgress)只通知最先之呼叫者, 其餘呼叫者得到同一結果而不會收到進度
  * 環境變數: W_BIN_CACHE(共用快取資料夾)、W_BIN_MIRROR(鏡像, 本地資料夾或http(s)網址)、W_BIN_OFFLINE(1為離線), 見README〈外部執行檔〉
  *
  * @param {Object} [opt={}] 輸入設定物件, 交wsemi之fsEnsureBins(names、cacheDir、mirror、offline、onProgress等), pkgRoot固定為本套件根; undefined或null視為未給, 給了而非一般物件或無法讀取者reject帶code為E_ARG之Error

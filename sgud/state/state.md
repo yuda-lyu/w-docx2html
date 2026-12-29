@@ -2,21 +2,23 @@
 
 本檔記 w-docx2html 各功能之**現況**(做到哪裡、對應之規則帳本條目與測試檔、已知缺口與待辦、最近一次驗證);只記現況、不寫過程(過程見 `sgud/exp/experience.md`).
 
-本檔 2026-10-28 新建(此前無 sgud).最近更新: 2026-12-06(wh916).`package.json` 之 `version` 未動.
+本檔 2026-10-28 新建(此前無 sgud).最近更新: 2026-12-29(dx1784,晚於 1.0.98).
 
 ## docx 轉 html(`WDocx2html`)
 
 - 現況: 僅 Windows;以 `docx2html.exe`(srcPython 以 win32com 驅動 Word,PyInstaller 打包)轉換,輸入 base64 JSON(`fpIn`、`fpOut`、`execFontGrow`).
 - 測試: `test/WDocx2html.test.mjs`(需本機有 Word;執行檔以本機鏡像供檔,斷言取自校驗後之快取;含 describe〈when docx2html.exe fails internally〉)、`test/unit-judgeConvertOutput.test.mjs`(純函數,不需 Word).指令: `npm test`.
-- **轉換失敗判定(R-CONVERT-RESULT-01,2026-11-11 已修,主控排程第 410 項)**: exe 不論成敗離開碼皆為 0,故 `WDocx2html()` 依輸出判定(`src/judgeConvertOutput.mjs`): 須有 `success` 行且無 `error:` 行,判成功後另驗 `fpOut` 存在且大小 > 0,否則 reject `[E_CONVERT_FAILED] 原因`(非 docx、損毀 docx、`fpOut` 已有舊檔、`fpOut` 無副檔名致 Word 另存 `.htm` 皆已實測 reject);輸出以 `codeCmd: 'auto'` 解碼.exe 未重建.對外行為變化見 README〈Breaking changes〉;轉換成功時之回傳值 `'ok'` 與輸出內容不變.
+- **轉換失敗判定(R-CONVERT-RESULT-01)**: exe 正常結束時離開碼恆為 0,故 `WDocx2html()` 依輸出判定(`src/judgeConvertOutput.mjs`): 須有 `success` 行且無 `error:` 行,判成功後另驗 `fpOut` 存在、大小 > 0 且為本次所寫(狀態只讀一次,讀不到即失敗);離開碼非 0 者為固定說明加離開碼.以上失敗皆 reject `[E_CONVERT_FAILED] …`;無法啟動者為 `spawn[…]`.`WDocx2html()` 之 reject 一律為字串,全部字樣見 README〈失敗訊息〉(由測試逐一比對).輸出以 `codeCmd: 'auto'` 解碼.
+- **同時呼叫(R-CONVERT-QUEUE-01)**: 同一行程內輸出位置相同(去副檔名、不分大小寫)者依序執行;跨行程不處理(README 已載).
+- **待辦(轉檔器,主控排程第 1792 項,四套件一起改)**: 失敗訊息含系統字碼頁以外之字元(表情符號、cp950 系統上之簡體字等)時,`srcPython/docx2html.py` 之 `print(state)` 拋 `UnicodeEncodeError` 而以離開碼 1 結束,原診斷遺失(2026-12-29 以真 `docx2html.py` 加假 `win32com` 重現;未以真 exe 重現,因輸入檔不存在時亦先啟動 Word).JS 端已歸為 `[E_CONVERT_FAILED]`;診斷文字於西歐等字碼頁之系統可能亂碼,亦待該項根治.
 
-## 入口檢測與輸出保護(R-INPUT-01~05、R-CONVERT-WRITE-01,2026-12-06 已做,主控排程第 916 項 wh916)
+## 入口檢測與輸出保護(R-INPUT-01~06、R-CONVERT-WRITE-01)
 
-- 現況: `src/chkInput.mjs`(`chkInput(fpIn, fpOut, opt)`)於平台判斷後第一件事執行,全部先於副作用;訊息固定不回顯值;`fpOut` 須為可寫入之檔案路徑形式、不得為 `fpIn` 或其別名(字串層＋檔案身分層,`getFileId` 自寫,待 wsemi `fsIsSameFile`〔排程第 917 項〕發布後改用)、既存者須為一般檔案;`opt.execFontGrow` 以 `rd.int({ use: 'count', max: 180 })` 轉為數值交 exe(上限 180 依 Word `Font.Grow()` 自 1 pt 起 179 次達 1638 pt 之實測);建 `fpOut` 所在資料夾以 `chkFsResult`(失敗為固定訊息之 `Error`);`judgeConvertOutput` 以 `sep` 取行;判成功後 `judgeConvertFile(fpOut, stampBefore)` 另要求 `fpOut` 為本次所寫(轉檔前後狀態戳不同),修補「`fpOut` 無副檔名而同名舊檔非空時以舊檔通過」.
-- 測試: `test/unit-WDocx2htmlInput.test.mjs`(不需 Word,替身 exe `test/tools/fakeDocx2html.mjs`;26 案,1 案〔檔案符號連結〕於無建立權限時 pending)、`test/unit-judgeConvertOutput.test.mjs`(新增狀態戳 4 案與 LF 切行 1 案)、`test/WDocx2html.test.mjs`(真 Word 新增 3 案:`execFontGrow: '1'`、無副檔名之舊檔、別名入口即拒).
+- 現況: `src/chkInput.mjs`(`chkInput(fpIn, fpOut, opt)`)於平台判斷後第一件事執行,全部先於副作用;訊息固定不回顯值;`fpOut` 之形式以 wsemi `chkPath`(`file`、`winName`)判定每一段,無副檔名者即拒;不得為 `fpIn` 或其別名(字串層＋檔案身分層);既存者須為一般檔案;`opt.execFontGrow` 以 `rd.int({ use: 'count', max: 180 })` 轉為數值交 exe;交轉檔器之引數逾 30,000 字元即拒.`fpOut` 所在資料夾於取得執行檔之後才建,失敗為字串 `failed to create the output folder (code …)`.
+- 測試: `test/unit-WDocx2htmlInput.test.mjs`(不需 Word,替身 exe `test/tools/fakeDocx2html.mjs`;1 案〔檔案符號連結〕於無建立權限時 pending)、`test/unit-judgeConvertOutput.test.mjs`、`test/WDocx2html.test.mjs`(真 Word:`execFontGrow: '1'`、無副檔名即拒、別名入口即拒).
 - 真 Word 實測(2026-12-06,現行 exe): `fpOut` 為 `fpIn` 之 14 種別名 Word 皆自行拒絕、`fpIn` 不變(見 R-INPUT-02);入口檢測屬提前失敗與不依賴 exe 版本,非修補毀檔.
-- 已知限制與待辦: ①檔案身分層於不提供 `ino` 之檔案系統不判、磁碟區層級之複本可能誤判;②檔案符號連結別名本機無建立權限,未實測(測試案於有權限之機器會跑);③`judgeConvertFile` 仍用 `statSync`＋`isFile()`＋`size>0`(DH6,待 wsemi `fsIsFile` 之 `followLink`／`minSize`,排程第 917 項);④`console.log('execProcess catch', err)`、`ensureBins` 錯誤轉字串(DH4、DH7、DH9)依任務書分類未改;⑤`<fpOut 主幹>_files` 資料夾(Word 之伴隨輸出)未納入檢測;⑥wsemi `fsIsFile`／`fsExists` 於 `lstat` 非「不存在」之錯誤而 `stat` 成功之罕見組合會重拋帶路徑之原生錯誤,`chkInput` 不攔(回饋 #10);⑦狀態戳完全相同之覆寫無從分辨,時間戳精度粗之檔案系統(FAT/exFAT)可能誤拒(README〈輸入參數〉已列);⑧隱含 `.htm` 之別名(`fpOut` 無副檔名而 `<fpOut>.htm` 即 `fpIn`)入口不判,實測 Word 自行拒絕、`fpIn` 不變.
-- 最近一次驗證: 見主控任務 20261205095816 `agent-out/wh916-修正報告.md`.
+- 已知限制與待辦: ①檔案身分層於不提供 `ino` 之檔案系統不判、磁碟區層級之複本可能誤判;②檔案符號連結別名本機無建立權限,未實測(測試案於有權限之機器會跑);③`getFileId` 為自寫,wsemi 已有 `fsIsSameFile`,可改用(未做);④`\\?\` 起首之 `fpOut` 入口放行而 Word 無法另存(README 已載);⑤Word 之附屬資料夾(依主檔名命名)未納入檢測,只寫文件;⑥wsemi `fsIsFile`／`fsExists` 於 `lstat` 非「不存在」之錯誤而 `stat` 成功之罕見組合會重拋帶路徑之原生錯誤,`chkInput` 不攔(回饋 #10);⑦狀態戳完全相同之覆寫無從分辨,時間戳精度粗之檔案系統(FAT/exFAT)可能誤拒(README〈輸入參數〉已列).
+- 最近一次驗證(2026-12-29,dx1784): `npm test`(經測試鎖,含真 Word 案)109 passing/0 failing/1 pending(檔案符號連結案,本機無建立權限);機械變異 129 式殺 128、存活 1(等價:長度上限 30000 改 30001,base64 長度恆為 4 之倍數);逐項改回 17 項皆轉紅;有效輸入新舊對拍(替身)57 筆 0 不同.
 
 ## Word 實例(規則 R-WORD-01~05)
 

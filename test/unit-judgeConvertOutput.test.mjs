@@ -1,7 +1,11 @@
 import fs from 'fs'
 import path from 'path'
 import assert from 'assert'
-import judgeConvertOutput, { judgeConvertFile, getFileStamp } from '../src/judgeConvertOutput.mjs'
+import judgeConvertOutput, * as jco from '../src/judgeConvertOutput.mjs'
+
+//經命名空間取用: 缺某個匯出時只使用到它之案轉紅, 不使整檔載入失敗
+let { judgeConvertFile, getFileStamp } = jco
+let judgeProcessError = (v) => jco.judgeProcessError(v)
 
 
 //純函數測試(不需Word): docx2html.exe不論成敗離開碼皆為0, 成敗只能依輸出判定(R-CONVERT-RESULT-01)
@@ -112,6 +116,25 @@ describe('judgeConvertOutput', function() {
 })
 
 
+//轉檔器未正常結束時之訊息(R-CONVERT-RESULT-01 規則8): 輸入為wsemi execProcess之reject字串
+describe('judgeProcessError', function() {
+
+    it('turns an exit code other than 0 into "[E_CONVERT_FAILED] ..." with the exit code only', function() {
+        let msg = (code) => `[E_CONVERT_FAILED] docx2html.exe ended abnormally (exit code ${code})`
+        assert.strict.equal(judgeProcessError('code[1]:\nTraceback (most recent call last): C:\\SECRET\\x.py'), msg(1))
+        assert.strict.equal(judgeProcessError('code[3221225477]:\n'), msg(3221225477))
+        assert.strict.equal(judgeProcessError('code[null]:\n'), msg(null)) //因訊號結束
+    })
+
+    it('keeps the message of a converter that could not be started', function() {
+        for (let v of ['spawn[ENOENT]:\noperation failed (code ENOENT)', 'spawn[EPERM]:\ncode[1]:\n']) {
+            assert.strict.equal(judgeProcessError(v), v)
+        }
+    })
+
+})
+
+
 //判成功後另驗輸出檔(R-CONVERT-RESULT-01 規則4): exe報success仍須fpOut存在且大小>0, 否則同碼、固定說明(不回顯路徑)
 describe('judgeConvertFile', function() {
 
@@ -199,6 +222,32 @@ describe('judgeConvertFile', function() {
             let fp = path.join(fdt, 'ok.html')
             for (let v of ['', undefined, null, 0, {}]) {
                 assert.strict.deepStrictEqual(judgeConvertFile(fp, v), { ok: true, msg: '' }, String(typeof v))
+            }
+        })
+
+        it('reads the state of the file only once, and fails when it can not be read', function() {
+            let n = 0
+            let st = { dev: 7n, ino: 5n, size: 3n, mtimeNs: 1000n, isFile: () => true }
+            let boom = () => {
+                throw new Error('boom')
+            }
+
+            //第2次起讀不到: 只讀一次者以第1次之狀態同時判大小與狀態戳
+            let fsx = {
+                statSync: () => {
+                    n++
+                    return n === 1 ? st : boom()
+                },
+            }
+            let stamp = '7:5:3:1000'
+            assert.strict.deepStrictEqual(judgeConvertFile('x', stamp, fsx), { ok: false, msg: msgNo })
+            assert.strict.equal(n, 1)
+            n = 0
+            assert.strict.deepStrictEqual(judgeConvertFile('x', '7:5:3:999', fsx), { ok: true, msg: '' })
+            assert.strict.equal(n, 1)
+
+            for (let v of ['', stamp]) {
+                assert.strict.deepStrictEqual(judgeConvertFile('x', v, { statSync: boom }), { ok: false, msg: msgNo })
             }
         })
 

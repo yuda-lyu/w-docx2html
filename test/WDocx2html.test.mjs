@@ -476,7 +476,7 @@ describe('WDocx2html when docx2html.exe fails internally', function() {
 
     //規格(R-CONVERT-RESULT-01, 主控排程第410項): docx2html.exe轉換失敗時只於標準輸出印出`error: <原因>`且離開碼為0, WDocx2html不得因此resolve'ok'
     //  ①非docx、損毀docx: reject字串`[E_CONVERT_FAILED] 原因`(原因為exe之診斷, 已依系統字碼頁解碼無亂碼, 不回顯輸入與輸出路徑), 不產生輸出檔;
-    //  ②fpOut已有舊檔時同樣reject(呼叫端不得讀到舊檔而不自知); ③exe報success而fpOut未產生(無副檔名之fpOut, Word實寫`<fpOut>.htm`)亦reject; ④失敗之後正常docx仍resolve'ok'且輸出與docoutTrue.html相同
+    //  ②fpOut已有舊檔時同樣reject(呼叫端不得讀到舊檔而不自知); ③無副檔名之fpOut(Word會實寫`<fpOut>.htm`)於入口即拒而不啟動Word(R-INPUT-03); ④失敗之後正常docx仍resolve'ok'且輸出與docoutTrue.html相同
     //  失敗案開檔失敗之Word可能被列入停用項目或跳可見訊息框: 先起可見視窗看門狗, 結束後清除指向本套件之停用項目; 本組須在無其他Word時執行(見before)
 
     let prefix = '[E_CONVERT_FAILED] '
@@ -617,38 +617,20 @@ describe('WDocx2html when docx2html.exe fails internally', function() {
 
     }
 
-    it('rejects "[E_CONVERT_FAILED] ..." when the exe reports success but no file is generated at fpOut (an extension-less fpOut: Word actually writes "<fpOut>.htm")', async function() {
+    it('rejects at the entry, without starting Word, when fpOut has no file name extension (Word would write "<fpOut>.htm"): nothing is written and an old file of that name is untouched', async function() {
         this.timeout(180000)
         let iw = watch.lines.length
         let fpIn = path.resolve('./test/docin.docx')
-        let fpOut = path.resolve(path.join(fdOut, 'noext'))
-        let rv = await conv(fpIn, fpOut, { execFontGrow: 0 })
-
-        //前提: 轉檔器本身成功(Word另存為<fpOut>.htm, 內容有效), 故本案驗的是成功判定後的輸出檔驗證
-        assert.strict.equal(fs.existsSync(`${fpOut}.htm`) && fs.statSync(`${fpOut}.htm`).size > 0, true)
-
-        //規格③: fpOut未產生即不得resolve'ok'
-        assertRejected(rv, fpIn, fpOut)
-        assert.strict.equal(rv.err.includes('output file was not generated or is empty'), true, rv.err)
-        assert.strict.equal(fs.existsSync(fpOut), false)
-        assert.strict.deepEqual([], await waitWordGone(newPids()))
-        assert.strict.deepEqual([], await watch.visibleSince(iw))
-    })
-
-    it('rejects "[E_CONVERT_FAILED] ..." when fpOut has no extension and a non-empty old file of the same name exists (Word writes "<fpOut>.htm", the exe reports success; the old file must not pass as the output)', async function() {
-        this.timeout(180000)
-        let iw = watch.lines.length
-        let fpIn = path.resolve('./test/docin.docx')
-        let fpOut = path.resolve(path.join(fdOut, 'noext-stale'))
-        fs.writeFileSync(fpOut, staleText)
-        let rv = await conv(fpIn, fpOut, { execFontGrow: 0 })
-
-        //前提: 轉檔器本身成功(Word另存為<fpOut>.htm, 內容有效); 本案驗的是舊檔不被當成本次之輸出(改前此案回ok而呼叫端讀到舊檔)
-        assert.strict.equal(fs.existsSync(`${fpOut}.htm`) && fs.statSync(`${fpOut}.htm`).size > 0, true)
-        assertRejected(rv, fpIn, fpOut)
-        assert.strict.equal(rv.err.includes('output file was not generated or is empty'), true, rv.err)
-        assert.strict.equal(fs.readFileSync(fpOut, 'utf8'), staleText) //舊檔不被刪除或改寫
-        assert.strict.deepEqual([], await waitWordGone(newPids()))
+        let fpOld = path.resolve(path.join(fdOut, 'noext-stale'))
+        fs.writeFileSync(fpOld, staleText)
+        let before = fs.readdirSync(fdOut).sort()
+        for (let fpOut of [path.resolve(path.join(fdOut, 'noext')), fpOld]) {
+            let rv = await conv(fpIn, fpOut, { execFontGrow: 0 })
+            assert.strict.deepEqual([rv.r, rv.err], [null, 'invalid fpOut: must have a file name extension'])
+            assert.strict.deepEqual([], newPids(), 'Word was started')
+        }
+        assert.strict.deepEqual(fs.readdirSync(fdOut).sort(), before)
+        assert.strict.equal(fs.readFileSync(fpOld, 'utf8'), staleText)
         assert.strict.deepEqual([], await watch.visibleSince(iw))
     })
 

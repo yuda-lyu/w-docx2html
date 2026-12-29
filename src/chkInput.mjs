@@ -1,5 +1,6 @@
 import fs from 'fs'
 import path from 'path'
+import str2b64 from 'wsemi/src/str2b64.mjs'
 import chkPath from 'wsemi/src/chkPath.mjs'
 import getOptReader from 'wsemi/src/getOptReader.mjs'
 import isPathInside from 'wsemi/src/isPathInside.mjs'
@@ -8,8 +9,8 @@ import fsIsFile from 'wsemi/src/fsIsFile.mjs'
 
 
 //chkInput, WDocx2html之入口檢測(R-INPUT), 內部函數(不入JSDoc): 全部檢查先於任何副作用(建資料夾, 取得執行檔, 起Word), 訊息只含參數名與規則, 不含傳入之值
-//  失敗回傳{ err: 說明字串 }; 通過回傳{ err: '', fpIn, fpOut, execFontGrow }, 路徑一律於呼叫當下依工作目錄固定為絕對路徑(其後之非同步步驟期間工作目錄改變不影響落點), execFontGrow為轉換後之數值
-//  順序: ①fpIn ②fpOut之路徑形式 ③fpOut不得為fpIn(先比路徑字串, fpOut已存在者再比檔案身分) ④fpOut若已存在須為一般檔案 ⑤opt.execFontGrow
+//  失敗回傳{ err: 說明字串 }; 通過回傳{ err: '', fpIn, fpOut, execFontGrow, b64Input }, 路徑一律於呼叫當下依工作目錄固定為絕對路徑(其後之非同步步驟期間工作目錄改變不影響落點), execFontGrow為轉換後之數值, b64Input為交轉檔器之引數
+//  順序: ①fpIn ②fpOut之路徑形式 ③fpOut不得為fpIn(先比路徑字串, fpOut已存在者再比檔案身分) ④fpOut若已存在須為一般檔案 ⑤opt.execFontGrow ⑥交轉檔器之引數長度
 //  寫法同w-docx2pdf(R-INPUT)與w-docx-split之入口檢測; 與w-docx2pdf不同處: 本套件之opt只有執行參數execFontGrow, 無決定寫入位置或執行檔之路徑鍵, 故無rd.strict之鍵; 輸出為單一檔案(同w-docx2pdf)而非資料夾(w-docx-split)
 
 
@@ -18,8 +19,8 @@ import fsIsFile from 'wsemi/src/fsIsFile.mjs'
 let execFontGrowMax = 180
 
 
-//reDevicePath, 解析後之裝置命名空間寫法: '\\.\'起首(含具名管道), 或'\\?\'起首而其後非磁碟('\\?\C:\')亦非UNC('\\?\UNC\')者(如磁碟區GUID); 同w-docx2pdf, 於入口即拒
-let reDevicePath = /^\\\\(?:\.\\|\?\\(?!(?:[a-z]:|unc)\\))/i
+//argLenMax, 交轉檔器之引數(路徑與選項之JSON轉base64)長度上限(字元): Windows一次啟動之命令列總長上限為32767字元, 預留給執行檔路徑與引號; 超過者啟動時才失敗, 訊息看不出原因
+let argLenMax = 30000
 
 
 //msgSame, fpOut為fpIn(同一檔)時之固定訊息
@@ -49,22 +50,33 @@ function chkInput(fpIn, fpOut, opt, fsx = fs) {
     if (msg !== '') {
         return { err: msg }
     }
-    if (!fsIsFile(fpIn)) {
+    let fpInAbs = path.resolve(fpIn) //固定為絕對路徑
+    if (!fpInAbs.isWellFormed()) { //孤立代理碼元(含來自工作目錄者): Node之檔案函數以U+FFFD取代後存取, 轉檔器則收到原碼元, 兩者所指不是同一檔
+        return { err: 'invalid fpIn: must be a well-formed string without lone surrogates' }
+    }
+    if (!fsIsFile(fpInAbs)) {
         return { err: 'invalid fpIn: must be an existing file' }
     }
 
-    //②fpOut: 非空且為可寫入之檔案路徑形式: 不以分隔字元結尾, 最末段為合法之Windows檔名(拒'.', '..', 尾端點或空白, 保留裝置名, 含冒號等字元者, 如資料流寫法'x.html::$DATA'), 非裝置命名空間寫法
-    msg = chkPath(fpOut, 'fpOut', { nonBlank: true })
+    //②fpOut: 非空且為可寫入之檔案路徑形式
+    //  file: 不以分隔字元結尾, 最末段為合法之Windows檔名(拒'.', '..', 含冒號等字元者, 如資料流寫法'x.html::$DATA'), 非具名管道與裝置命名空間寫法
+    msg = chkPath(fpOut, 'fpOut', { nonBlank: true, file: true })
     if (msg !== '') {
         return { err: msg }
     }
-
-    //固定為絕對路徑
-    let fpInAbs = path.resolve(fpIn)
-    let fpOutAbs = path.resolve(fpOut)
-
-    if (/[\\/]$/.test(fpOut) || chkPath(path.basename(fpOut), 'fpOut', { segment: true }) !== '' || reDevicePath.test(fpOutAbs)) {
+    let fpOutAbs = path.resolve(fpOut) //固定為絕對路徑
+    //  '\\.\C:\...'(裝置命名空間寫法之磁碟路徑)chkPath依其內之磁碟路徑判定而放行, 然Word無法另存至此寫法; 孤立代理碼元同fpIn
+    if (fpOutAbs.startsWith('\\\\.\\') || !fpOutAbs.isWellFormed()) {
         return { err: 'invalid fpOut: must be a file path' }
+    }
+    //  winName: 絕對路徑之每一段(含上層資料夾)皆不得為保留裝置名或以點, 空白結尾(Windows會改寫此等名稱, 所建之資料夾與Word寫出之位置即非所給者)
+    msg = chkPath(fpOutAbs, 'fpOut', { winName: true })
+    if (msg !== '') {
+        return { err: msg }
+    }
+    //  無副檔名者Word另存為'<fpOut>.htm', 不會寫到fpOut
+    if (path.extname(fpOutAbs) === '') {
+        return { err: 'invalid fpOut: must have a file name extension' }
     }
 
     //③fpOut不得為fpIn: 轉檔(Word SaveAs2)寫出會以html取代原docx. 以toNamespacedPath統一\\?\寫法後比對, 大小寫與分隔字元寫法依Windows語意視為同一檔
@@ -86,10 +98,17 @@ function chkInput(fpIn, fpOut, opt, fsx = fs) {
     }
 
     //⑤opt, execFontGrow為一般執行參數: 非整數或超出範圍者視為未給而不放大; 交exe者一律為轉換後之數值(字串'2'即2, 原樣交出者Python端以isinstance(int)判斷而不放大)
-    let rd = getOptReader('w-docx2html WDocx2html', opt)
+    //  keys: 業務鍵先於debug, funLog讀取且只讀一次, 免debug之getter改動opt而影響其值
+    let rd = getOptReader('w-docx2html WDocx2html', opt, { keys: ['execFontGrow'] })
     let execFontGrow = rd.int('execFontGrow', 0, { use: 'count', max: execFontGrowMax }, `an integer from 0 to ${execFontGrowMax}`)
 
-    return { err: '', fpIn: fpInAbs, fpOut: fpOutAbs, execFontGrow }
+    //⑥交轉檔器之引數長度
+    let b64Input = str2b64(JSON.stringify({ fpIn: fpInAbs, fpOut: fpOutAbs, execFontGrow }))
+    if (b64Input.length > argLenMax) {
+        return { err: 'invalid fpIn, fpOut: must be shorter (command line limit)' }
+    }
+
+    return { err: '', fpIn: fpInAbs, fpOut: fpOutAbs, execFontGrow, b64Input }
 }
 
 
