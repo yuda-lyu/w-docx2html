@@ -21,6 +21,7 @@ execFontGrow為全文件放大字型次數, 不放大者給0, 不可省略; time
 9.docx2html.exe之輸出(stdout與stderr皆為utf-8)
 成功: stdout印一行success, 離開碼0
 失敗: stdout印一行error: <原因>, 離開碼1; fpIn之完整路徑261字元以上者, 原因為Word returned no document and no reason, ...(260字元者為Word之「找不到您的檔案」)
+開檔拋錯而該檔其實已開啟者(實測字級1638點之輸入, Word拋「Word 無法開始事件」而該檔已在其內), 該檔於結果已定之後由docx2html.exe關閉, 所起之Word照常結束, 原因不變; 他人先前已於同一個Word內開啟同名之文件者不開檔, 原因為a document with the same file name has already been opened in this Word instance by another client, 該文件不動
 逾時: stdout印一行error: TimeoutError: conversion exceeded <毫秒> ms, 離開碼1; 所起之Word由docx2html.exe結束並清掉其於輸出夾所留之暫存檔, 無法確定可安全結束者予以保留
 stderr另有說明: Word instance is terminated(逾時, 或轉檔後文件關不掉, Word不接受結束或沒有回應, 而由docx2html.exe結束Word), Word instance is kept since <理由>(保留Word), Word instance can not be terminated與Word instance can not be recovered: <例外類別>(結束Word時失敗), <數> resiliency item(s) can not be removed(下條所述之登錄項目清不掉), save retry <次>/5 after <毫秒> ms since SaveAs2 failed with <碼>(另存衝突而重試); 不影響成敗之判定
 

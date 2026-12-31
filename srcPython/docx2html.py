@@ -134,7 +134,8 @@ def closeOwnWord(app, docs, guard):
     #Close, 關閉失敗者仍屬本行程
     WdDoNotSaveChanges = 0 #wdDoNotSaveChanges
     docsLeft = []
-    for doc in reversed(docs):
+    docsRaised = guard.getRaisedDocs(app) #開檔拋錯而其實已開啟之文件, 亦屬本行程; 讀不到者為None
+    for doc in reversed(docs + (docsRaised or [])):
         try:
             doc.Close(WdDoNotSaveChanges)
         except:
@@ -142,6 +143,8 @@ def closeOwnWord(app, docs, guard):
 
     #nOther
     nOther, st = countOtherDocs(app, docsLeft)
+    if st == 'ok' and docsRaised is None:
+        st = 'unknown' #所得之數可能含本行程者, 改以視窗判定
     if st == 'ok' and nOther > 0:
         note(f'Word instance is kept since {nOther} document(s) opened by another client')
         return
