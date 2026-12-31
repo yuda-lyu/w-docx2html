@@ -8,7 +8,7 @@ import execProcess from 'wsemi/src/execProcess.mjs'
 import { buildFakePkg } from './tools/fakeDocx2html.mjs'
 
 
-//不需Word之入口檢測與輸出檢查測試(帳本R-INPUT, R-CONVERT-WRITE-01, R-CONVERT-RESULT-01規則4): 以test/tools/fakeDocx2html.mjs之替身docx2html.exe走完整真實流程(經ensureBins取得, 實際起行程與寫出)
+//不需Word之入口檢測與輸出檢查測試(帳本R-INPUT, R-CONVERT-WRITE-01, R-CONVERT-RESULT-01規則4; 時限, 結果之解讀與既有輸出之保全見unit-WDocx2htmlRun.test.mjs): 以test/tools/fakeDocx2html.mjs之替身docx2html.exe走完整真實流程(經ensureBins取得, 實際起行程與寫出)
 //  入口檢測之斷言以四項佐證[先於任何副作用]: reject值為固定訊息(不含傳入之值), 工作夾內容(含是否新建資料夾)不變(fpIn位元不變), 替身執行次數為0, 執行檔快取夾未建立(未走到ensureBins)
 //  全部寫入目標皆在工作夾內(含應被拒者: 變異放行時亦只寫在夾具內)
 //  替身一律直接寫出, 不像Word於輸出與開啟中之輸入為同一檔時自行拒絕; 現行exe與Word之實際行為見WDocx2html.test.mjs之真Word案
@@ -76,7 +76,7 @@ describe('WDocx2html input checks and output file (without Word)', function() {
 
     let fake = null
     let WDocx2html = null
-    //importSrc, 動態匯入模擬安裝夾內之src模組(案內才取: 改前之src無chkInput.mjs與getFileStamp時, 只使該案以載入失敗呈現, 不使整檔before失敗)
+    //importSrc, 動態匯入模擬安裝夾內之src模組(案內才取: 改前之src無所用之匯出時, 只使該案以載入失敗呈現, 不使整檔before失敗)
     let importSrc = async (name) => import(pathToFileURL(path.join(path.dirname(fake.fpModule), name)).href)
     let keys = ['W_BIN_CACHE', 'W_BIN_MIRROR', 'W_BIN_OFFLINE']
     let saved = {}
@@ -88,6 +88,7 @@ describe('WDocx2html input checks and output file (without Word)', function() {
     let msgName = 'invalid fpOut: must not contain a name that is reserved on Windows or ends with a dot or space'
     let msgExt = 'invalid fpOut: must have a file name extension'
     let msgWell = 'invalid fpIn: must be a well-formed string without lone surrogates'
+    let msgLone = 'invalid fpOut: must not contain a lone surrogate'
     let msgLong = 'invalid fpIn, fpOut: must be shorter (command line limit)'
 
     //call, 呼叫WDocx2html並回傳{ ok, v }, 不拋錯; cwd有給時只在呼叫當下切換工作目錄(其後立即還原, 驗路徑於呼叫當下固定)
@@ -119,6 +120,18 @@ describe('WDocx2html input checks and output file (without Word)', function() {
         fs.mkdirSync(path.dirname(fp), { recursive: true })
         fs.writeFileSync(fp, text)
         return fp
+    }
+
+    //withStat, fun(同步)執行期間以f代替內建fs之statSync(wsemi之fsIsSameFile固定用內建fs), 其後還原
+    let withStat = (f, fun) => {
+        let org = fs.statSync
+        fs.statSync = f
+        try {
+            return fun()
+        }
+        finally {
+            fs.statSync = org
+        }
     }
 
     let junction = (target, link) => {
@@ -286,9 +299,9 @@ describe('WDocx2html input checks and output file (without Word)', function() {
             let cases = [
                 [path.join(fdIn, `${lone}.docx`), path.join(fdWork, 'o.html'), msgWell],
                 [path.join(fdWork, lone, 'in.docx'), path.join(fdWork, 'o.html'), msgWell],
-                [fpIn, path.join(fdWork, `${lone}.html`), msgForm],
-                [fpIn, path.join(fdWork, lone, 'o.html'), msgForm],
-                [fpIn, path.join(fdWork, '\uDC00x', 'deep', 'o.html'), msgForm],
+                [fpIn, path.join(fdWork, `${lone}.html`), msgLone],
+                [fpIn, path.join(fdWork, lone, 'o.html'), msgLone],
+                [fpIn, path.join(fdWork, '\uDC00x', 'deep', 'o.html'), msgLone],
             ]
             mkIn(path.join(fdIn, `${lone}.docx`)) //Node以U+FFFD建立, 以原字串仍讀得到: 存在與否之檢查擋不下
             for (let [a, b, msg] of cases) {
@@ -305,12 +318,12 @@ describe('WDocx2html input checks and output file (without Word)', function() {
 
         it('rejects paths whose encoded argument exceeds 30000 characters, and accepts exactly 30000', async function() {
             let chkInput = (await importSrc('chkInput.mjs')).default
-            let lenOf = (fpOut) => Buffer.from(JSON.stringify({ fpIn, fpOut, execFontGrow: 0 }), 'utf8').toString('base64').length
+            let lenOf = (fpOut) => Buffer.from(JSON.stringify({ fpIn, fpOut, execFontGrow: 0, timeLimit: 1800000 }), 'utf8').toString('base64').length
 
             //outOf, 使引數之JSON恰為nBytes位元組之fpOut: 各段200字元, 末段補足
             let outOf = (nBytes) => {
                 let fd = fdWork
-                let sizeOf = (p) => Buffer.byteLength(JSON.stringify({ fpIn, fpOut: p, execFontGrow: 0 }), 'utf8')
+                let sizeOf = (p) => Buffer.byteLength(JSON.stringify({ fpIn, fpOut: p, execFontGrow: 0, timeLimit: 1800000 }), 'utf8')
                 while (nBytes - sizeOf(`${fd}\\.html`) > 210) {
                     fd = `${fd}\\${'a'.repeat(200)}`
                 }
@@ -354,6 +367,8 @@ describe('WDocx2html input checks and output file (without Word)', function() {
                 { fpOut: path.join(fdWork, 'o.htm'), expect: path.join(fdWork, 'o.htm') },
                 { fpOut: path.join(fdWork, 'o.txt'), expect: path.join(fdWork, 'o.txt') },
                 { fpOut: path.join(fdWork, 'v1.2 report'), expect: path.join(fdWork, 'v1.2 report') }, //檔名內有點即有副檔名(Word照原名寫出)
+                { fpOut: path.join(fdWork, 'nul.txt', 'o.html'), expect: path.join(fdWork, 'nul.txt', 'o.html') }, //上層資料夾為帶副檔名之保留裝置名: 不拒(只拒不帶副檔名者)
+                { fpOut: path.join(fdWork, 'a', 'CON.dir', 'b', 'o.html'), expect: path.join(fdWork, 'a', 'CON.dir', 'b', 'o.html') },
                 { fpOut: path.join(fdJct, 'o.html'), expect: path.join(fdReal, 'o.html') }, //上層資料夾為junction: 已是資料夾者不重建
             ]
             for (let c of cases) {
@@ -431,27 +446,46 @@ describe('WDocx2html input checks and output file (without Word)', function() {
             }
         })
 
-        it('chkInput with injected file identities: a file system that gives no ino leaves the path strings as the only guard, and a missing fpOut is never taken for fpIn', async function() {
+        it('chkInput with replaced file identities: a file system that gives no ino leaves the path strings as the only guard, and a missing fpOut is never taken for fpIn', async function() {
             let chkInput = (await importSrc('chkInput.mjs')).default
-            let fsNoIno = { statSync: () => ({ dev: 7n, ino: 0n }) } //檔案系統不提供ino: 身分層不判
+            let noIno = () => ({ dev: 7n, ino: 0n }) //檔案系統不提供ino: 身分層不判
             let rel = path.relative(process.cwd(), fpIn)
             for (let b of [fpIn, fpIn.toUpperCase(), rel, `\\\\?\\${fpIn}`, `${fpIn}\\x.html`]) {
-                assert.strict.equal(chkInput(fpIn, b, {}, fsNoIno).err, msgSame, b) //字串層單獨擋(含includeSelf: fpOut即fpIn)
+                assert.strict.equal(withStat(noIno, () => chkInput(fpIn, b, {})).err, msgSame, b) //字串層單獨擋(含includeSelf: fpOut即fpIn)
             }
 
-            //fpOut不存在(身分為'')不得與fpIn之身分('')相等而誤拒: 正常轉檔不可因此全失效
+            //fpOut不存在(無身分)不得與fpIn相等而誤拒: 正常轉檔不可因此全失效
             let fpOut = path.join(fdWork, 'out', 'o.html')
-            let r = chkInput(fpIn, fpOut, {}, fsNoIno)
-            let { b64Input, ...rr } = r
-            assert.strict.deepStrictEqual(rr, { err: '', fpIn, fpOut, execFontGrow: 0 })
-            assert.strict.deepStrictEqual(JSON.parse(Buffer.from(b64Input, 'base64').toString('utf8')), { fpIn, fpOut, execFontGrow: 0 }) //交轉檔器者與回傳值一致
+            for (let f of [noIno, fs.statSync]) {
+                let { b64Input, ...rr } = withStat(f, () => chkInput(fpIn, fpOut, {}))
+                assert.strict.deepStrictEqual(rr, { err: '', fpOut, timeout: 1800000 })
+                assert.strict.deepStrictEqual(JSON.parse(Buffer.from(b64Input, 'base64').toString('utf8')), { fpIn, fpOut, execFontGrow: 0, timeLimit: 1800000 }) //交轉檔器者與回傳值一致
+            }
+        })
 
-            //身分比對確實使用注入之fs(不是另取真實之fs): 同身分拒, 不同身分放行
+        it('chkInput compares dev and ino of the followed files, as bigint: the same pair is the same file, any difference, no ino or an unreadable state is not', async function() {
+            let chkInput = (await importSrc('chkInput.mjs')).default
             let fpOther = mkIn(path.join(fdIn, 'other.html'), 'x')
-            let fsSame = { statSync: () => ({ dev: 7n, ino: 5n }) }
-            let fsDiff = { statSync: (p) => ({ dev: 7n, ino: String(p).endsWith('other.html') ? 6n : 5n }) }
-            assert.strict.equal(chkInput(fpIn, fpOther, {}, fsSame).err, msgSame)
-            assert.strict.equal(chkInput(fpIn, fpOther, {}, fsDiff).err, '')
+            let boom = () => {
+                throw Object.assign(new Error('EPERM: fake'), { code: 'EPERM' })
+            }
+            let judge = (a, b) => withStat((p, o) => {
+                assert.strict.equal(o && o.bigint, true) //ino可大於安全整數, 以一般數值取者相鄰二檔會相同
+                let v = String(p).endsWith('other.html') ? b : a
+                return v === null ? boom() : v
+            }, () => chkInput(fpIn, fpOther, {}).err)
+            assert.strict.equal(judge({ dev: 7n, ino: 5n }, { dev: 7n, ino: 5n }), msgSame)
+            for (let [a, b] of [
+                [{ dev: 7n, ino: 5n }, { dev: 7n, ino: 6n }],
+                [{ dev: 7n, ino: 5n }, { dev: 8n, ino: 5n }], //不同磁碟區
+                [{ dev: 7n, ino: 9007199254740992n }, { dev: 7n, ino: 9007199254740993n }],
+                [{ dev: 7n, ino: 0n }, { dev: 7n, ino: 0n }],
+                [null, { dev: 7n, ino: 5n }],
+                [{ dev: 7n, ino: 5n }, null],
+                [null, null],
+            ]) {
+                assert.strict.equal(judge(a, b), '')
+            }
         })
 
         describe('fpOut that already exists as another name of fpIn is rejected by file identity', function() {
@@ -521,47 +555,6 @@ describe('WDocx2html input checks and output file (without Word)', function() {
                 assert.strict.deepStrictEqual([r2.ok, r2.v], [true, 'ok'], String(r2.v))
                 assert.strict.equal(fs.existsSync(path.join(fdIn, 'new.html')), true)
                 assert.strict.equal(fs.readFileSync(fpIn, 'utf8'), content)
-            })
-
-            it('getFileId: dev and ino of the file followed through links; empty when unknown (missing, unreadable, ino 0)', async function() {
-                let { getFileId } = await importSrc('chkInput.mjs')
-                let link = path.join(fdIn, 'hl.docx')
-                fs.linkSync(fpIn, link)
-                let other = path.join(fdIn, 'other.docx')
-                fs.writeFileSync(other, content)
-                let id = getFileId(fpIn)
-                assert.strict.equal(/^\d+:\d+$/.test(id), true, id)
-                assert.strict.equal(getFileId(link), id)
-                assert.strict.equal(getFileId(other) !== id, true)
-                assert.strict.equal(getFileId(path.join(fdIn, 'missing.docx')), '')
-
-                //注入之fs: ino為0(檔案系統不提供)不判, 拋錯不判, ino大於安全整數時以bigint保留全部位數
-                let calls = []
-                let fsx = (s) => ({
-                    statSync: (fp, o) => {
-                        calls.push(o)
-                        if (s instanceof Error) {
-                            throw s
-                        }
-                        return s
-                    },
-                })
-                assert.strict.equal(getFileId('x', fsx({ dev: 7n, ino: 0n })), '')
-                assert.strict.equal(getFileId('x', fsx({ dev: 7n })), '')
-                assert.strict.equal(getFileId('x', fsx(new Error('boom'))), '')
-                assert.strict.equal(getFileId('x', fsx({ dev: 7n, ino: 9007199254740993n })), '7:9007199254740993')
-                assert.strict.equal(calls.every((o) => o && o.bigint === true), true)
-
-                //跟隨連結: 取值用statSync(跟隨), 不用lstatSync(連結本身之ino不同於其指向者, 符號連結別名會因此漏判; 本機無建立檔案符號連結之權限, 故以注入之fs驗)
-                let noLstat = () => {
-                    throw new Error('lstatSync must not be used')
-                }
-                let fsxLink = { statSync: () => ({ dev: 7n, ino: 5n }), lstatSync: noLstat }
-                assert.strict.equal(getFileId('x', fsxLink), '7:5')
-
-                //同ino不同dev(不同磁碟區)為不同檔; 同dev同ino(不論路徑)為同一檔
-                assert.strict.notEqual(getFileId('x', fsx({ dev: 7n, ino: 5n })), getFileId('x', fsx({ dev: 8n, ino: 5n })))
-                assert.strict.equal(getFileId('x', fsx({ dev: 7n, ino: 5n })), getFileId('y', fsx({ dev: 7n, ino: 5n })))
             })
 
         })
@@ -749,7 +742,7 @@ describe('WDocx2html input checks and output file (without Word)', function() {
             }
         })
 
-        it('getFileStamp: dev, ino, size and modified time of the followed file; empty when unknown', async function() {
+        it('getFileStamp: dev, ino, size and modified time of the followed file; empty when it does not exist, null when it can not be read', async function() {
             let { getFileStamp } = await importSrc('judgeConvertOutput.mjs')
             let fp = path.join(fdIn, 'stamp.html')
             fs.writeFileSync(fp, 'abc')
@@ -757,6 +750,7 @@ describe('WDocx2html input checks and output file (without Word)', function() {
             assert.strict.equal(getFileStamp(fp), `${s.dev}:${s.ino}:${s.size}:${s.mtimeNs}`)
             assert.strict.equal(/^\d+:\d+:\d+:\d+$/.test(getFileStamp(fp)), true) //狀態戳必為四段數字(或''), 故不會等於任何非狀態戳之字串
             assert.strict.equal(getFileStamp(path.join(fdIn, 'missing.html')), '')
+            assert.strict.equal(getFileStamp(path.join(fp, 'under-a-file.html')), '')
 
             //任一項不同即不同: 大小, 修改時間, ino, dev
             let st = (o) => ({ statSync: () => ({ dev: 7n, ino: 5n, size: 3n, mtimeNs: 1000n, ...o }) })
@@ -765,10 +759,12 @@ describe('WDocx2html input checks and output file (without Word)', function() {
             for (let o of [{ size: 4n }, { mtimeNs: 1001n }, { ino: 6n }, { dev: 8n }]) {
                 assert.strict.notEqual(getFileStamp('x', st(o)), base, JSON.stringify(o, (k, v) => (typeof v === 'bigint' ? String(v) : v)))
             }
-            let boom = () => {
-                throw new Error('boom')
-            }
-            assert.strict.equal(getFileStamp('x', { statSync: boom }), '')
+            let failWith = (code) => ({
+                statSync: () => {
+                    throw Object.assign(new Error('fake'), { code })
+                },
+            })
+            assert.strict.deepStrictEqual(['ENOENT', 'ENOTDIR', 'EPERM', 'EACCES', 'EBUSY', undefined].map((v) => getFileStamp('x', failWith(v))), ['', '', null, null, null, null])
         })
 
     })
@@ -847,7 +843,7 @@ describe('WDocx2html input checks and output file (without Word)', function() {
             assert.strict.notEqual(sec, undefined, 'README has no section of messages')
             sec = sec.split(/\n##+ /)[0]
             let items = sec.split('\n').filter((v) => v.startsWith('|')).slice(2).flatMap((v) => {
-                return [...v.split('|')[2].matchAll(/`([^`]+)`/g)].map((m) => m[1])
+                return [...v.split(/(?<!\\)\|/)[2].matchAll(/`([^`]+)`/g)].map((m) => m[1].replaceAll('\\|', '|')) //表格內之豎線寫為\|
             })
             let esc = (v) => v.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')
             return items.map((text) => ({ text, n: text.replace(/<[^>]+>/g, '').length, re: new RegExp(`^${text.replace(/\\n/g, '\n').split(/<[^>]+>/).map(esc).join('[\\s\\S]+')}$`) }))
@@ -861,8 +857,8 @@ describe('WDocx2html input checks and output file (without Word)', function() {
             let fpBad = mkIn(path.join(fdIn, 'bad.docx'), 'FAKE-FAIL input')
             let fpExit = mkIn(path.join(fdIn, 'exit.docx'), 'FAKE-EXIT 1')
             let got = []
-            let add = async (a, b) => {
-                let r = await call(a, b, {})
+            let add = async (a, b, o = {}) => {
+                let r = await call(a, b, o)
                 assert.strict.equal(r.ok, false, `resolved [${String(a)}] [${String(b)}]`)
                 got.push(r.v)
             }
@@ -871,9 +867,11 @@ describe('WDocx2html input checks and output file (without Word)', function() {
                 await add(fpIn, v)
             }
             await add('bad\uD800.docx', out)
+            await add(fpIn, path.join(fdWork, 'bad\uD800.html'))
             await add(path.join(fdWork, 'missing.docx'), out)
             await add(fpIn, `${fdWork}\\`)
             await add(fpIn, path.join(fdWork, 'nul', 'o.html'))
+            await add(fpIn, path.join(fdWork, 'a?b', 'o.html'))
             await add(fpIn, path.join(fdWork, 'noext'))
             await add(fpIn, fpIn)
             await add(fpIn, path.join(fdWork, 'folder.html'))
@@ -881,6 +879,8 @@ describe('WDocx2html input checks and output file (without Word)', function() {
             await add(fpIn, path.join(fdWork, 'file.txt', 'o.html'))
             await add(fpBad, out)
             await add(fpExit, out)
+            let fpSlow = mkIn(path.join(fdIn, 'slow.docx'), 'FAKE-PART slow')
+            await add(fpSlow, out, { timeout: 300 })
 
             //取不到執行檔
             delete process.env.W_BIN_MIRROR
@@ -902,8 +902,50 @@ describe('WDocx2html input checks and output file (without Word)', function() {
 
             //執行檔無法啟動, 以及轉檔器報成功而輸出不存在: 不經替身即可取得之實際字串
             let { judgeProcessError, judgeConvertFile } = await importSrc('judgeConvertOutput.mjs')
-            got.push(judgeProcessError(await execProcess(path.join(fdWork, 'missing.exe'), '').catch((err) => err)))
+            got.push(judgeProcessError(await execProcess(path.join(fdWork, 'missing.exe'), '').catch((err) => err), 5000))
+            got.push(judgeProcessError('timeout[65000ms]:\n', 5000))
+            got.push(judgeProcessError('code[1]:\nerror: Word returned no document and no reason, a common cause is that the full path is too long (Word opens paths of up to 259 characters)\n', 5000))
             got.push(judgeConvertFile(path.join(fdWork, 'missing.html')).msg)
+
+            //既有之輸出無法保全; 轉檔失敗後還原不成, 本次寫出者刪不掉
+            mkIn(out, 'OLD')
+            let real = { mkdirSync: fs.mkdirSync, renameSync: fs.renameSync, unlinkSync: fs.unlinkSync, rmSync: fs.rmSync }
+            let fail = (code) => Object.assign(new Error('fake'), { code })
+            let fpPart = mkIn(path.join(fdIn, 'part.docx'), 'FAKE-PART fail')
+            try {
+                fs.mkdirSync = (p, ...as) => {
+                    if (/^~\w{6}$/.test(path.basename(String(p)))) {
+                        throw fail('EACCES')
+                    }
+                    return real.mkdirSync(p, ...as)
+                }
+                await add(fpPart, out)
+                fs.mkdirSync = real.mkdirSync
+                fs.renameSync = (a, b) => {
+                    if (String(b) === out) {
+                        throw fail('EACCES')
+                    }
+                    return real.renameSync(a, b)
+                }
+                await add(fpPart, out)
+                fs.renameSync = real.renameSync
+                fs.rmSync = (p, ...as) => {
+                    if (path.basename(String(p)) === 'image001.jpg') {
+                        throw fail('EACCES')
+                    }
+                    return real.rmSync(p, ...as)
+                }
+                fs.unlinkSync = (p) => {
+                    if (path.basename(String(p)) === 'image001.jpg') {
+                        throw fail('EACCES')
+                    }
+                    return real.unlinkSync(p)
+                }
+                await add(fpPart, out)
+            }
+            finally {
+                Object.assign(fs, real)
+            }
 
             //每種訊息各對應一列(取字面最長之相符列), 每列各有一種訊息: 概括之列(如`[E_CONVERT_FAILED] <原因>`)不能代替固定字樣之列
             let hits = [...new Set(got)].map((v) => {

@@ -1,13 +1,14 @@
 import fs from 'fs'
 import path from 'path'
 import crypto from 'crypto'
-import { spawnSync } from 'child_process'
+import { spawnSync, execFileSync } from 'child_process'
 import w from 'wsemi'
 import assert from 'assert'
 import WDocx2html from '../src/WDocx2html.mjs'
+import backupOutput from '../src/backupOutput.mjs'
 import { setBinEnv } from './tools/binEnv.mjs'
-import { genDocx } from './tools/docxFixture.mjs'
-import { sleep, wordPids, isAutomationWord, waitWordGone, killNewAutomationWords, clearDisabledItems, startHeldWord, startBorrower, startVisibleWordWatch } from './tools/wordInstance.mjs'
+import { genDocx, startGetHoldServer } from './tools/docxFixture.mjs'
+import { sleep, wordPids, isAutomationWord, waitWordGone, killNewAutomationWords, listDisabledItems, listStartupItems, listRecoveryItems, clearDisabledItems, startHeldWord, startBorrower, startVisibleWordWatch } from './tools/wordInstance.mjs'
 
 
 function isWindows() {
@@ -116,8 +117,9 @@ describe('WDocx2html Word instance isolation', function() {
     //規格: 主控排程第408項(dh408, 2026-11-10, 源自下游w-md2docx之調查; 範本為w-html2docx之hd408): 轉檔器每次另開獨立之Word實例(DispatchEx), 只結束本行程所開者, 輸入檔以唯讀開啟
     //  ①他行程已開之Word(含其未存內容)不被借用, 不被結束; ②兩行程並行轉檔(甲進行中乙完整轉完、同一輸入檔同時與錯開1.5秒)皆成功;
     //  ③例外路徑(輸出路徑無效, 輸入檔不存在)亦只結束自己之實例且不殘留WINWORD; ④本行程之實例被他行程(舊寫法Dispatch)連上並開文件時, 轉完不結束該實例;
-    //  ⑤輸出路徑即輸入檔時照改前行為(同一錯誤, 輸入檔不變)
-    //  輸入為docx, 無http資源可扣住轉檔: 以大量段落之docx配合execFontGrow次數使轉檔持續數秒至十餘秒, 並以可觀察條件同步(轉檔器之WINWORD出現; 借用者見到實例內文件數達1=輸入檔已開啟)
+    //  ⑤輸出路徑即輸入檔時照改前行為(同一錯誤, 輸入檔不變); ⑥⑦時限到時只結束自己所起之Word並清其殘留, 還原既有之輸出; ⑧另存進行中到時; ⑨該Word內有他行程之文件者不結束;
+    //  ⑩兩實例同刻另存; ⑪不列入最近使用清單; ⑫附屬資料夾之名稱與README所載可用之路徑; ⑬轉檔失敗而Word停在對話框者亦結束之
+    //  輸入為docx, 連結圖會跳出可見之訊息框而不能用以扣住轉檔: 以大量段落之docx配合execFontGrow次數使轉檔持續數秒至十餘秒, 並以可觀察條件同步(轉檔器之WINWORD出現; 借用者見到實例內文件數達1=輸入檔已開啟)
     //  他行程之Word以PowerShell經COM扮演(見tools/wordInstance.mjs), 一律隱藏; 本組須在無其他Word時執行(見before)
 
     let fdTmp = path.resolve('./test/_tmp/WDocx2html-word')
@@ -126,6 +128,7 @@ describe('WDocx2html Word instance isolation', function() {
     //nParas, 重型docx之段落數; growLong, 其轉檔使用之execFontGrow次數(使轉檔持續十餘秒); growMid, 並行案使用者
     let nParas = 5000
     let growLong = 60
+    let growMax = 180 //opt.execFontGrow之上限, 轉檔持續數十秒, 供時限案使用
     let growMid = 40
 
     //pre, 本組開始時已存在之WINWORD(須為空, 見before); null為本組未執行(略過或初始化前失敗), 此時after不結束任何WINWORD
@@ -140,8 +143,47 @@ describe('WDocx2html Word instance isolation', function() {
     //prog, docx2html.exe之路徑(直接呼叫用)
     let prog = null
 
+    //png, 1×1之PNG
+    let png = Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8BQDwAEhQGAhKmMIQAAAABJRU5ErkJggg==', 'base64')
+
+    //msgTooLong, 路徑過長而Word沒有回傳文件時, 轉檔器之訊息(R-WORD-16)
+    let msgTooLong = 'Word returned no document and no reason, a common cause is that the full path is too long (Word opens paths of up to 259 characters)'
+
     let fpStopOf = (name) => {
         return path.join(fdTmp, `${name}.stop`)
+    }
+
+    //longPath, 於fd之下(必要時加一層資料夾)取完整路徑恰為n字元之檔名(單一名稱至多200餘字元), 其資料夾先建立
+    let longPath = (fd, n, ext) => {
+        let rest = n - fd.length - ext.length
+        let fdSub = rest > 200 ? path.join(fd, 's'.repeat(100)) : fd
+        fs.mkdirSync(fdSub, { recursive: true })
+        let fp = path.join(fdSub, 'x'.repeat(n - fdSub.length - 1 - ext.length) + ext)
+        assert.strict.deepEqual(n, fp.length)
+        return fp
+    }
+
+    //pyReady, 本機有python與pywin32(以轉檔器之python程式載入之案所需)
+    let pyReady = () => {
+        return spawnSync('python', ['-I', '-c', 'import pythoncom, win32com'], { windowsHide: true, timeout: 60000 }).status === 0
+    }
+
+    //leftAt, 指向fd之下各檔之停用項目, 開檔中之紀錄與文件復原紀錄(強制結束所留者); 須於起其他Word之前列出(見listRecoveryItems)
+    let leftAt = (fd) => {
+        return [...listDisabledItems(), ...listStartupItems(), ...listRecoveryItems()].filter((v) => v.fp.toLowerCase().startsWith(fd.toLowerCase()))
+    }
+
+    //listTree, fd之下全部檔與資料夾之相對路徑, 檔案另含修改時間與雜湊
+    let listTree = (fd) => {
+        return fs.readdirSync(fd, { recursive: true, withFileTypes: true }).map((d) => {
+            let fp = path.join(d.parentPath, d.name)
+            return `${path.relative(fd, fp)}${d.isDirectory() ? '\\' : ` ${fs.statSync(fp).mtimeMs} ${crypto.createHash('sha256').update(fs.readFileSync(fp)).digest('hex')}`}`
+        }).sort()
+    }
+
+    //convert, 以WDocx2html轉檔, 回傳{ ok, v }(v為resolve值或reject值), 不拋錯
+    let convert = (fpIn, fpOut, opt) => {
+        return WDocx2html(fpIn, fpOut, opt).then((v) => ({ ok: true, v })).catch((v) => ({ ok: false, v }))
     }
 
     //genHeavy, 首段為單詞標記marker, 其後nParas個填充段落之docx
@@ -153,7 +195,7 @@ describe('WDocx2html Word instance isolation', function() {
         return genDocx(path.join(fdTmp, `${name}.docx`), texts)
     }
 
-    //startConv, 以WDocx2html轉檔(本套件之對外API; 轉換失敗時其亦回ok, 故以輸出檔是否產生判定), 立即回傳狀態物件c, c.p於轉檔結束時resolve為c, 不拋錯
+    //startConv, 以WDocx2html轉檔(本套件之對外API), 立即回傳狀態物件c, c.p於轉檔結束時resolve為c, 不拋錯
     let startConv = (fpIn, name, grow = 0) => {
         let fpOut = path.join(fdOut, `${name}.html`)
         let c = { ok: false, err: '', fpOut, html: '', done: false, p: null }
@@ -175,15 +217,20 @@ describe('WDocx2html Word instance isolation', function() {
         return c
     }
 
-    //runExe, 直接呼叫轉檔器(略過WDocx2html), 回傳{ status, out, err }; 轉檔器以標準輸出回報success或error: ...
+    //runExe, 直接呼叫轉檔器(略過WDocx2html), 回傳{ status, out, err }; 轉檔器以標準輸出(utf-8)回報success或error: ...
     let runExe = (inp) => {
-        let r = spawnSync(prog, [Buffer.from(JSON.stringify(inp), 'utf8').toString('base64')], { encoding: 'latin1', windowsHide: true, timeout: 120000 })
+        let r = spawnSync(prog, [Buffer.from(JSON.stringify(inp), 'utf8').toString('base64')], { encoding: 'utf8', windowsHide: true, timeout: 120000 })
         return { status: r.status, out: String(r.stdout).trim(), err: String(r.stderr).trim() }
     }
 
     //newPids, 本組開始後新出現之WINWORD
     let newPids = () => {
         return wordPids().filter((v) => !pre.includes(v))
+    }
+
+    //untilHold, 等轉檔進行到Word向伺服器取範本; 轉檔先結束者回傳false
+    let untilHold = async (srv, p) => {
+        return Promise.race([srv.firstRequest().then(() => true), p.then(() => false)])
     }
 
     //untilNewWord, 等(except以外之)新WINWORD出現(即轉檔器所開之實例), 轉檔先結束則回傳false
@@ -201,12 +248,12 @@ describe('WDocx2html Word instance isolation', function() {
         return false
     }
 
-    //assertHeldIntact, H於轉檔後仍在, 其後連續2次讀取皆為文件數1且未存文字不變, 自始無讀取失敗
+    //assertHeldIntact, H於轉檔後仍在, 其後連續2次讀取之文件數(startHeldWord所開者)與未存文字皆不變, 自始無讀取失敗
     let assertHeldIntact = async (h) => {
         let i = h.lines.length
         for (let k = 0; k < 2; k++) {
             let { i: j, line } = await h.waitLine(/^(DOCS|ERR)/, i)
-            assert.strict.deepEqual(`DOCS 1 ${h.text}`, line)
+            assert.strict.deepEqual(`DOCS ${h.docs} ${h.text}`, line)
             i = j + 1
         }
         assert.strict.deepEqual([], h.lines.filter((v) => /^(ERR|STDERR|SPAWNERR)/.test(v)))
@@ -317,7 +364,8 @@ describe('WDocx2html Word instance isolation', function() {
         try {
             let fpOk = genDocx(path.join(fdTmp, 'ok.docx'), ['MarkFail'])
 
-            //(a)輸出路徑無效: 輸入檔已開啟後SaveAs2失敗, (b)輸入檔不存在: 開啟失敗; 轉檔器以標準輸出回報error: ...(開啟失敗之訊息含該檔名)
+            //(a)輸出路徑無效: 輸入檔已開啟後SaveAs2失敗, (b)輸入檔不存在: 開啟失敗(訊息含該檔名)
+            //  規格(R-CONVERT-RESULT-01): 離開碼1, 標準輸出只有一行`error: <原因>`, 為utf-8(不亂碼)
             let cases = [
                 ['saveas', { fpIn: fpOk, fpOut: path.join(fdTmp, 'no-such-dir', 'o.html'), execFontGrow: 0 }, ''],
                 ['open', { fpIn: path.join(fdTmp, 'no-such.docx'), fpOut: path.join(fdOut, 'o.html'), execFontGrow: 0 }, 'no-such.docx'],
@@ -325,11 +373,26 @@ describe('WDocx2html Word instance isolation', function() {
             for (let [name, inp, fn] of cases) {
                 let rb = runExe(inp)
                 assert.strict.deepEqual(true, rb.out.startsWith('error: ') && rb.out.includes(fn), `${name}: ${rb.status} ${rb.out} ${rb.err}`)
+                assert.strict.deepEqual([1, 1, true, false], [rb.status, rb.out.split('\n').length, rb.out.includes('Microsoft Word'), rb.out.includes('\uFFFD')], `${name}: ${rb.status} ${rb.out} ${rb.err}`)
                 assert.strict.deepEqual(false, fs.existsSync(inp.fpOut), name)
 
                 //規格③: 每一例外之後他行程之Word皆仍在且文件不變
                 await assertHeldIntact(h)
             }
+
+            //(c)來源之完整路徑過長(R-WORD-16): Word不拋錯而回傳空值, 轉檔器回報明確之原因(不含路徑); 259字元者可轉檔
+            for (let [n, ok] of [[259, true], [261, false], [300, false]]) {
+                let fp = longPath(path.join(fdTmp, 'long'), n, '.docx')
+                fs.copyFileSync(fpOk, fp)
+                let inp = { fpIn: fp, fpOut: path.join(fdOut, `long-${n}.html`), execFontGrow: 0 }
+                let rc = runExe(inp)
+                assert.strict.deepEqual(ok ? [0, 'success'] : [1, `error: ${msgTooLong}`], [rc.status, rc.out], `${n}`)
+                assert.strict.deepEqual(ok, fs.existsSync(inp.fpOut), `${n}`)
+                await assertHeldIntact(h)
+            }
+
+            //規格(R-WORD-16): 經WDocx2html者之原因相同
+            assert.strict.deepEqual({ ok: false, v: `[E_CONVERT_FAILED] ${msgTooLong}` }, await convert(longPath(path.join(fdTmp, 'long'), 261, '.docx'), path.join(fdOut, 'long-api.html')))
 
             //規格③: 轉檔器所開之WINWORD皆已結束
             assert.strict.deepEqual([], await waitWordGone(newPids().filter((v) => v !== h.pid)))
@@ -459,8 +522,279 @@ describe('WDocx2html Word instance isolation', function() {
         let bytes = fs.readFileSync(fp)
         let rb = runExe({ fpIn: fp, fpOut: fp, execFontGrow: 0 })
         assert.strict.deepEqual(true, rb.out.startsWith('error: ') && rb.out.includes('-2146821994'), `${rb.status} ${rb.out} ${rb.err}`)
+        assert.strict.deepEqual(1, rb.status)
         assert.strict.deepEqual(true, bytes.equals(fs.readFileSync(fp)))
         assert.strict.deepEqual([], await waitWordGone(newPids()))
+        await assertNoVisible(iw)
+    })
+
+    //stages, 時限案之兩種到時時點: 放大字型期間(大檔逐次放大), 開檔期間(Word向伺服器取附加範本而被扣住)
+    let stages = [
+        { no: '⑥', name: '放大字型期間', key: 'grow', grow: growMax },
+        { no: '⑦', name: '開檔期間', key: 'open', grow: 0 },
+    ]
+    for (let c of stages) {
+        it(`${c.no}時限於${c.name}到(R-WORD-08, 09, 11, R-CONVERT-WRITE-02): 轉檔器結束自己所起之Word並reject可辨認為逾時之訊息; 他行程之Word不受影響, 既有之輸出不變, 不留暫存檔與停用項目, 同一輸入檔隨即可再轉檔`, async function() {
+            this.timeout(240000)
+            let iw = watch.lines.length
+            let h = await startHeldWord(fpStopOf(`held-${c.key}`))
+            let srv = c.key === 'open' ? await startGetHoldServer() : null
+            let fdT = path.join(fdTmp, `timeout-${c.key}`)
+            let fpIn = srv ? genDocx(path.join(fdT, 'in.docx'), ['MarkTimeout'], { templateUrl: srv.url }) : genHeavy(`timeout-${c.key}/in`, 'MarkTimeout')
+            let fpOut = path.join(fdT, 'o.html')
+            fs.writeFileSync(fpOut, 'OLD')
+            fs.mkdirSync(path.join(fdT, 'o.files'))
+            fs.writeFileSync(path.join(fdT, 'o.files', 'image001.png'), 'OLD IMAGE')
+            let tree = listTree(fdT)
+            try {
+                let p = convert(fpIn, fpOut, { execFontGrow: c.grow, timeout: 5000 })
+                if (srv) {
+                    assert.strict.deepEqual(true, await untilHold(srv, p), `conversion ended before Word requested the template: ${JSON.stringify(srv.log)}`)
+                }
+                let r = await p
+
+                //規格: 拒絕訊息可辨認為逾時, 並寫明Word已結束
+                assert.strict.deepEqual({ ok: false, v: '[E_CONVERT_FAILED] TimeoutError: conversion exceeded 5000 ms (Word instance is terminated)' }, r)
+
+                //規格: 自己之WINWORD不留, 他行程之Word仍在且文件不變
+                assert.strict.deepEqual([], await waitWordGone(newPids().filter((v) => v !== h.pid)))
+                await assertHeldIntact(h)
+
+                //規格: 既有之輸出不變, 不留暫存檔, 不留停用項目, 開檔中之紀錄與文件復原紀錄
+                assert.strict.deepEqual(tree, listTree(fdT))
+                assert.strict.deepEqual([], leftAt(fdTmp))
+
+                //規格: 同一輸入檔隨即可再轉檔成功
+                if (srv) {
+                    srv.release()
+                }
+                assert.strict.deepEqual({ ok: true, v: 'ok' }, await convert(fpIn, fpOut, { execFontGrow: 0 }))
+                assert.strict.deepEqual(true, fs.readFileSync(fpOut, 'utf8').includes('MarkTimeout'))
+                assert.strict.deepEqual(['in.docx', 'o.files', 'o.html'], fs.readdirSync(fdT).sort())
+                assert.strict.deepEqual([], leftAt(fdTmp))
+                await assertHeldIntact(h)
+            }
+            finally {
+                if (srv) {
+                    await srv.close()
+                }
+                await h.stop()
+            }
+            assert.strict.deepEqual([], await waitWordGone(newPids()))
+            await assertNoVisible(iw)
+        })
+    }
+
+    it('⑧時限於Word另存進行中到(R-WORD-08, 11, R-CONVERT-WRITE-02): 結束自己所起之Word並以逾時結束, 既有之輸出(含圖)還原, 不留Word之暫存檔; 他行程之Word正開啟同一輸入檔者, 其文件復原紀錄不動', async function() {
+        this.timeout(240000)
+        if (!pyReady()) {
+            console.log('skip [⑧]: python with pywin32 is not available')
+            this.skip()
+        }
+        let iw = watch.lines.length
+
+        //以轉檔器之python程式載入, 於大檔之另存寫出圖之暫存檔時始令其到時(以輸出夾之變化認定, 不以時間猜測); 既有之輸出由真Word產生, 保全與還原用本套件之backupOutput
+        let fdS = path.join(fdTmp, 'timeout-saving')
+        let fpIn = genDocx(path.join(fdS, 'in.docx'), ['MarkSaving'], { image: png })
+        let fpOut = path.join(fdS, 'o.html')
+        assert.strict.deepEqual({ ok: true, v: 'ok' }, await convert(fpIn, fpOut, {}))
+        let tree = listTree(fdS)
+        assert.strict.deepEqual(4, tree.length, JSON.stringify(tree)) //in.docx, o.html, o.files, 其內之圖
+        assert.strict.deepEqual([], await waitWordGone(newPids()))
+
+        //他行程之Word唯讀開啟同一輸入檔: 其文件復原紀錄(路徑同, 行程代號不同)於轉檔器清理時須保留
+        let h = await startHeldWord(fpStopOf('held-saving'), { fpRead: fpIn })
+        let rec0 = listRecoveryItems()
+        let r = null
+        let bk = backupOutput(fpOut)
+        try {
+            assert.strict.deepEqual([[Number(h.pid), fpIn]], rec0.map((v) => [v.pid, v.fp]))
+            assert.strict.deepEqual('', bk.msg)
+            r = spawnSync('python', ['-I', '-B', path.resolve('./test/tools/saveTimeoutProbe.py'), path.resolve('./srcPython/docx2html.py'), fpIn, fpOut], { encoding: 'utf8', windowsHide: true, timeout: 180000 })
+            assert.strict.deepEqual(rec0, listRecoveryItems(), r.stderr)
+            await assertHeldIntact(h)
+        }
+        finally {
+            await h.stop()
+        }
+
+        //left, Word結束後留下之另存用檔(圖之副檔名依來源而定, 只取主檔名)
+        let left = fs.readdirSync(fdS, { recursive: true }).filter((v) => v.endsWith('_')).map((v) => path.basename(v).replace(/^(image\d+\.).*/, '$1')).sort()
+        assert.strict.deepEqual(1, r.status, `${r.stdout} ${r.stderr}`)
+        assert.strict.match(r.stdout.trim(), /^error: TimeoutError: conversion exceeded \d+ ms$/)
+
+        //前提: 到時當下確在另存中, 且結束後Word之另存用檔確留在輸出夾, 否則本案空過
+        assert.strict.match(r.stderr, /^expired while saving: .*o\.files\/image001\.\w+_ o\.htm_/im)
+        assert.strict.deepEqual(['image001.', 'o.htm_'], left)
+        assert.strict.deepEqual(true, r.stderr.includes('Word instance is terminated'), r.stderr)
+        assert.strict.deepEqual('', bk.restore())
+        assert.strict.deepEqual(tree, listTree(fdS), r.stderr)
+        assert.strict.deepEqual([], leftAt(fdTmp))
+        assert.strict.deepEqual([], await waitWordGone(newPids()))
+        await assertNoVisible(iw)
+    })
+
+    it('⑨時限到時而實例內有他行程之文件(R-WORD-10): 不結束該Word, 於訊息寫明, 對方之文件保留而可續用', async function() {
+        this.timeout(240000)
+        let iw = watch.lines.length
+        let b = null
+        let x = []
+        let fpOut = path.join(fdOut, 'timeout-borrowed.html')
+        let done = false
+        let p = convert(genHeavy('timeout-borrowed', 'MarkTimeoutBorrowed'), fpOut, { execFontGrow: growMax, timeout: 15000 })
+        p.then(() => {
+            done = true
+        })
+        try {
+
+            //他行程於轉檔器開啟輸入檔後連上並新增文件, 其後仍在放大字型
+            b = startBorrower(fpStopOf('borrower9'), { text: 'unsaved-text-of-the-borrowing-client-9', attachMs: 30000, waitDocs: 1 })
+            let { line } = await b.waitLine(/^(ADDED|NOATTACH|VISIBLE|EXIT)/)
+            assert.strict.deepEqual('ADDED', line, b.lines.join(' / '))
+            assert.strict.deepEqual(false, done, 'conversion ended before the borrower added its document')
+            x = newPids()
+            assert.strict.deepEqual(1, x.length, JSON.stringify(x))
+            let r = await p
+
+            //規格: 仍以逾時reject, 訊息寫明保留之理由; 該WINWORD仍在, 不產生輸出檔
+            assert.strict.deepEqual({ ok: false, v: '[E_CONVERT_FAILED] TimeoutError: conversion exceeded 15000 ms (Word instance is kept since 1 document(s) opened by another client)' }, r)
+            assert.strict.deepEqual(x, newPids())
+            assert.strict.deepEqual(false, fs.existsSync(fpOut))
+
+            //規格: 對方仍持有其文件(以其文件參考讀得其未存文字); 對方用畢以Quit結束該實例
+            let { line: lt } = await b.waitLine(/^(TEXTSET|SETFAIL|EXIT)/)
+            assert.strict.deepEqual('TEXTSET', lt, b.lines.join(' / '))
+            await b.stop()
+            assert.strict.deepEqual(true, b.lines.some((v) => /^DOCS \d+ unsaved-text-of-the-borrowing-client-9$/.test(v)), b.lines.join(' / '))
+            b = null
+        }
+        finally {
+            if (b) {
+                await b.stop()
+            }
+            await p
+        }
+        assert.strict.deepEqual([], await waitWordGone(x))
+        assert.strict.deepEqual([], leftAt(fdTmp))
+        await assertNoVisible(iw)
+    })
+
+    it('⑩兩個真實Word實例於同一刻另存html至同一資料夾(R-WORD-15, 10輪): 全部成功且輸出完整, 不殘留WINWORD', async function() {
+        this.timeout(300000)
+        if (!pyReady()) {
+            console.log('skip [⑩]: python with pywin32 is not available')
+            this.skip()
+        }
+        let iw = watch.lines.length
+
+        //本案只驗並行之結果, 自然衝突率見帳本R-WORD-15; 重試之邏輯由unit-docx2html.test.mjs以假物件驗
+        let fdR = path.join(fdTmp, 'save-race')
+        fs.mkdirSync(fdR, { recursive: true })
+        let r = spawnSync('python', ['-I', '-B', path.resolve('./test/tools/saveRaceProbe.py'), path.resolve('./srcPython/docx2html.py'), genDocx(path.join(fdTmp, 'save-race-src.docx'), ['MarkSaveRace'], { image: png }), fdR, '10'], { encoding: 'utf8', windowsHide: true, timeout: 240000 })
+        assert.strict.deepEqual(0, r.status, `${r.stdout} ${r.stderr}`)
+        let o = JSON.parse(String(r.stdout).trim().split(/\r?\n/).pop())
+        assert.strict.deepEqual({ saves: 20, failed: [], bad: [], errs: [] }, { saves: o.saves, failed: o.failed, bad: o.bad, errs: o.errs })
+        assert.strict.deepEqual([], await waitWordGone(newPids()))
+        await assertNoVisible(iw)
+    })
+
+    it('⑪不列入最近使用清單(R-WORD-12): 轉檔後Word之各清單皆無輸入與輸出, 原有之項目不被擠掉', async function() {
+        this.timeout(180000)
+        let iw = watch.lines.length
+
+        //mru, Word登錄內名稱含MRU之各機碼之全部檔案項目(只讀)
+        let mru = () => {
+            let out = execFileSync('reg', ['query', 'HKCU\\Software\\Microsoft\\Office\\16.0\\Word', '/s'], { encoding: 'latin1', windowsHide: true, maxBuffer: 64 * 1024 * 1024 })
+            let rs = []
+            let key = ''
+            for (let l of out.split(/\r?\n/)) {
+                if (/^HKEY_/.test(l)) {
+                    key = l
+                }
+                else if (/\\(File|Place|User) MRU/i.test(key) && /REG_SZ/.test(l)) {
+                    rs.push(l.replace(/^\s+\S+ \d+\s+REG_SZ\s+/, '').replace(/^(\[[^\]]*\])+\*?/, ''))
+                }
+            }
+            return rs
+        }
+
+        //檔名取本次獨有之名稱: 清單之項目為路徑(非ASCII字元以系統字碼頁讀出為亂碼, 故以英數之檔名比對)
+        let token = `mru${process.pid}${Date.now()}`
+        let fdM = path.join(fdTmp, token)
+        let fpIn = genDocx(path.join(fdM, `in-${token}.docx`), ['MarkMru'])
+        let pre0 = mru()
+        assert.strict.deepEqual({ ok: true, v: 'ok' }, await convert(fpIn, path.join(fdM, `out-${token}.html`), {}))
+        assert.strict.deepEqual([], await waitWordGone(newPids())) //清單於Word結束時才寫入登錄
+        let post0 = mru()
+        assert.strict.deepEqual([], post0.filter((v) => v.includes(token)))
+        assert.strict.deepEqual([], pre0.filter((v) => !post0.includes(v)))
+        await assertNoVisible(iw)
+    })
+
+    it('⑫附屬資料夾為fpOut去最後之副檔名加.files(R-CONVERT-WRITE-02保全之對象), 主檔名含空白、#、%、點與非系統字碼頁之字元者亦同; 上層資料夾為帶副檔名之保留裝置名者可用(R-INPUT-05)', async function() {
+        this.timeout(180000)
+        let iw = watch.lines.length
+        let fpIn = genDocx(path.join(fdTmp, 'names.docx'), ['MarkNames'], { image: png })
+        for (let name of ['a b#1%20.v2', '报告 é 😀']) {
+            let fdN = path.join(fdTmp, 'names', String(name.length))
+            let fpOut = path.join(fdN, `${name}.html`)
+            assert.strict.deepEqual({ ok: true, v: 'ok' }, await convert(fpIn, fpOut, {}), name)
+            assert.strict.deepEqual([`${name}.files`, `${name}.html`], fs.readdirSync(fdN).sort())
+            let fns = fs.readdirSync(path.join(fdN, `${name}.files`))
+            assert.strict.deepEqual([1, true], [fns.length, /^image001\.[a-z]+$/.test(fns[0])], JSON.stringify(fns))
+        }
+
+        //nul.txt等帶副檔名之保留裝置名作為資料夾: 作業系統容許建立者(Windows 11)即可寫入; 不容許者不在此驗
+        let fdNul = path.join(fdTmp, 'names', 'nul.txt')
+        let can = true
+        try {
+            fs.mkdirSync(fdNul)
+        }
+        catch (err) {
+            can = false
+        }
+        if (can) {
+            assert.strict.deepEqual({ ok: true, v: 'ok' }, await convert(fpIn, path.join(fdNul, 'o.html'), {}))
+            assert.strict.deepEqual(['o.files', 'o.html'], fs.readdirSync(fdNul).sort())
+        }
+        assert.strict.deepEqual([], await waitWordGone(newPids()))
+        await assertNoVisible(iw)
+    })
+
+    it('⑬轉檔失敗而Word停在對話框, 文件關不掉亦無法Quit者(R-WORD-02; 字級放大至Word無法顯示): 回報Word原來之錯誤, 返回時自己之WINWORD與對話框已不在, 不留文件復原紀錄與輸出; 他行程之Word不受影響, 同一輸入檔隨即可再轉檔', async function() {
+        this.timeout(240000)
+        let iw = watch.lines.length
+        let fdT = path.join(fdTmp, 'stuck')
+        let fpIn = path.join(fdT, 'in.docx')
+        let fpOut = path.join(fdT, 'o.html')
+        fs.mkdirSync(fdT)
+        fs.copyFileSync('./test/docin.docx', fpIn)
+        let h = await startHeldWord(fpStopOf('held-stuck'))
+        try {
+            let rec0 = listRecoveryItems()
+
+            //規格: 不限時者亦須返回; 錯誤為放大字級時Word所拋者(scode -2146819189), 不是收尾之訊息
+            let r = await convert(fpIn, fpOut, { execFontGrow: growMax, timeout: 0 })
+            let pids = newPids()
+            assert.strict.deepEqual([false, true, true], [r.ok, r.v.startsWith('[E_CONVERT_FAILED] (-2147352567, '), r.v.includes('-2146819189')], r.v)
+            assert.strict.deepEqual(false, r.v.includes('Word instance'), r.v)
+
+            //規格: 返回時(不另等待)自己之WINWORD已不在, 文件復原紀錄與轉檔前相同, 沒有輸出與暫存檔
+            assert.strict.deepEqual([h.pid], pids)
+            assert.strict.deepEqual(rec0, listRecoveryItems())
+            assert.strict.deepEqual([], leftAt(fdTmp))
+            assert.strict.deepEqual(['in.docx'], fs.readdirSync(fdT))
+            await assertHeldIntact(h)
+
+            //規格: 同一輸入檔隨即可再轉檔
+            assert.strict.deepEqual({ ok: true, v: 'ok' }, await convert(fpIn, fpOut, {}))
+        }
+        finally {
+            await h.stop()
+        }
+        assert.strict.deepEqual([], await waitWordGone(newPids()))
+
+        //規格: 對話框不留在桌面(連續可見達5秒者即為留下)
         await assertNoVisible(iw)
     })
 
@@ -474,8 +808,8 @@ describe('WDocx2html when docx2html.exe fails internally', function() {
         return
     }
 
-    //規格(R-CONVERT-RESULT-01, 主控排程第410項): docx2html.exe轉換失敗時只於標準輸出印出`error: <原因>`且離開碼為0, WDocx2html不得因此resolve'ok'
-    //  ①非docx、損毀docx: reject字串`[E_CONVERT_FAILED] 原因`(原因為exe之診斷, 已依系統字碼頁解碼無亂碼, 不回顯輸入與輸出路徑), 不產生輸出檔;
+    //規格(R-CONVERT-RESULT-01, 主控排程第410項): docx2html.exe轉換失敗時於標準輸出印出`error: <原因>`且離開碼1, WDocx2html不得因此resolve'ok'
+    //  ①非docx、損毀docx: reject字串`[E_CONVERT_FAILED] 原因`(原因為exe之診斷, 無亂碼, 不回顯輸入與輸出路徑), 不產生輸出檔;
     //  ②fpOut已有舊檔時同樣reject(呼叫端不得讀到舊檔而不自知); ③無副檔名之fpOut(Word會實寫`<fpOut>.htm`)於入口即拒而不啟動Word(R-INPUT-03); ④失敗之後正常docx仍resolve'ok'且輸出與docoutTrue.html相同
     //  失敗案開檔失敗之Word可能被列入停用項目或跳可見訊息框: 先起可見視窗看門狗, 結束後清除指向本套件之停用項目; 本組須在無其他Word時執行(見before)
 

@@ -347,7 +347,8 @@ describe(`ensureBins`, function() {
         assert.strict.equal(r.status, 0, r.stderr)
         let o = JSON.parse(r.stdout.trim().split('\n').pop())
         assert.strict.equal(path.resolve(o.cwd), path.resolve(cwdOther)) //確實於他處載入
-        assert.strict.equal(o.code, 'E_OFFLINE_MISSING')
+        //預設快取於用過本套件之機器已有該檔, 此時回傳其路徑; 沒有者為離線缺檔
+        assert.strict.equal(o.code, fs.existsSync(path.join('bin-cache', sha256, name)) ? null : 'E_OFFLINE_MISSING')
         assert.strict.equal(o.cachePath, path.join(path.resolve('.'), 'bin-cache', sha256, name))
     })
 

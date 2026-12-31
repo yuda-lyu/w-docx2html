@@ -3,13 +3,13 @@
   "pkg": "w-docx2html",
   "mode": "pinned",
   "repo": "yuda-lyu/w-docx2html",
-  "commit": "ada7381e9fe82570b9fd0fc8de1df0cbfddc00ad",
+  "commit": "b5b0bcb1489667eaccdb0e7e016f0810e80757bf",
   "files": [
     {
       "name": "docx2html.exe",
       "path": "bin/docx2html.exe",
-      "sha256": "2a34ef38d2ad8e4d9df2c1b0117528198da7b1fe46eaca3101a3ee36a8df79bb",
-      "size": 9515276
+      "sha256": "c0ba797051d486eec0ddbd6c8dca70aaf3b52e31d55949ba1a535f62e398f811",
+      "size": 9744379
     }
   ]
 }

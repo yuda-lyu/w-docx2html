@@ -3,8 +3,9 @@ import isestr from 'wsemi/src/isestr.mjs'
 import sep from 'wsemi/src/sep.mjs'
 
 
-//docx2html.exe(srcPython/docx2html.py之run)正常結束時於stdout印出單行結果: 成功為`success`, 失敗為`error: <訊息>`, 兩者離開碼皆為0, 故離開碼0無法判定成敗, 須依輸出判定
-//離開碼非0代表轉檔器未正常結束(未印出結果), 由judgeProcessError轉為同一失敗碼
+//docx2html.exe(srcPython/docx2html.py之run)之輸出(utf-8): stdout只有一行結果, 成功為`success`且離開碼0, 失敗為`error: <原因>`且離開碼1
+//  離開碼非0時wsemi之execProcess以`code[<離開碼>]:\n<stdout與stderr合併之輸出>`reject, 由judgeProcessError取出原因; 離開碼0時由judgeConvertOutput判定
+//  stderr可能另有不以`error:`起首之說明, 如`Word instance is kept since ...`(R-WORD-02, R-WORD-10)與`save retry ...`(R-WORD-15), 合併後不影響判定
 let codeFail = 'E_CONVERT_FAILED'
 
 
@@ -14,30 +15,50 @@ function failMsg(detail) {
 }
 
 
-//judgeProcessError, 將wsemi execProcess之reject字串轉為本套件之reject字串, 內部函數(不入JSDoc)
-//`code[<離開碼>]:\n<輸出>`(轉檔器未正常結束)改為固定說明加離開碼: 其輸出為轉檔器之traceback, 含暫存解壓路徑與輸入內容, 不轉給呼叫端
-//`spawn[<錯誤碼>]:\n<訊息>`(轉檔器未能啟動)原樣回傳: 屬執行環境之問題, 非轉檔失敗, 故不用同一失敗碼
-function judgeProcessError(err) {
+//getErrorReason, 由輸出之各行取失敗原因: 第一個以`error:`開頭之行其後之文字, 沒有文字者為固定說明; 沒有此行回傳null
+function getErrorReason(lines) {
+    let line = lines.find((v) => v.startsWith('error:'))
+    if (line === undefined) {
+        return null
+    }
+    let detail = line.slice('error:'.length).trim()
+    return detail !== '' ? detail : 'docx2html.exe reported an error'
+}
+
+
+//judgeProcessError, 將執行docx2html.exe之reject字串轉為本套件之reject字串, 內部函數(不入JSDoc); timeout為opt.timeout之毫秒
+//  `code[<離開碼>]:\n<輸出>`: 原因取自輸出之`error:`行, 沒有者(轉檔器未正常結束)為固定說明加離開碼; 不回顯其餘輸出: 可能為轉檔器之traceback, 含暫存解壓路徑與輸入內容.
+//    原因為逾時者, 另附轉檔器對其所起之Word之處置(`Word instance ...`各行, 為轉檔器之固定字樣)
+//  `timeout[<毫秒>ms]:`: 後備時限到(轉檔器逾其時限仍未自行結束), 亦為逾時, 字樣同轉檔器自己到時所報者(srcPython/wordGuard.py)
+//  其餘(如`spawn[<錯誤碼>]:\n<訊息>`, 轉檔器未能啟動)原樣回傳: 屬執行環境之問題, 非轉檔失敗, 故不用同一失敗碼
+function judgeProcessError(err, timeout) {
+    if (err.startsWith('timeout[')) {
+        return failMsg(`TimeoutError: conversion exceeded ${timeout} ms (docx2html.exe did not end by itself and is terminated, its Word instance may be left)`)
+    }
     let m = /^code\[([^\]]*)\]:/.exec(err)
     if (m === null) {
         return err
     }
-    return failMsg(`docx2html.exe ended abnormally (exit code ${m[1]})`)
+    let lines = sep(err.slice(m[0].length), '\n')
+    let reason = getErrorReason(lines)
+    if (reason === null) {
+        return failMsg(`docx2html.exe ended abnormally (exit code ${m[1]})`)
+    }
+    let notes = reason.startsWith('TimeoutError: ') ? lines.filter((v) => v.startsWith('Word instance ')) : []
+    return failMsg(notes.length > 0 ? `${reason} (${notes.join('; ')})` : reason)
 }
 
 
 //judgeConvertOutput, 依docx2html.exe之輸出(stdout與stderr合併之字串)判定轉換成敗, 內部函數(不入JSDoc), 回傳{ ok, msg }
 //判準為fail-closed: 輸出中任一行以`error:`開頭視為失敗(即使同時有`success`行); 無`error:`行時須有整行為`success`之行才視為成功; 其餘(空輸出, 未知輸出, 非字串)一律視為失敗
 //失敗訊息為`[E_CONVERT_FAILED] 原因`, 原因取自exe之`error:`行, 無`error:`行時為固定說明, 不回顯其餘輸出內容
-//stderr可能有`Word instance is kept since ...`(R-WORD-02, 不以`error:`起首), 合併後不影響判定
 function judgeConvertOutput(out) {
     let lines = sep(out, '\n') //各行去頭尾空白(含CR)並略去空行; 非字串回[]
 
-    //exe自報失敗, 原因為`error:`之後之文字
-    let lineErr = lines.find((v) => v.startsWith('error:'))
-    if (lineErr !== undefined) {
-        let detail = lineErr.slice('error:'.length).trim()
-        return { ok: false, msg: failMsg(detail !== '' ? detail : 'docx2html.exe reported an error') }
+    //exe自報失敗
+    let reason = getErrorReason(lines)
+    if (reason !== null) {
+        return { ok: false, msg: failMsg(reason) }
     }
 
     //成功須有明確之success行
@@ -55,20 +76,20 @@ function toStamp(st) {
 }
 
 
-//getFileStamp, 轉檔前檔案之狀態戳(跟隨連結), 取不到(不存在, 無權限)回'', 內部函數(不入JSDoc); fsx供測試注入
+//getFileStamp, 檔案之狀態戳(跟隨連結), 不存在回'', 其他原因讀不到(如無權限)回null: 不得當成不存在, 否則轉檔器未寫出而其後又讀得到之舊檔會被當成本次之輸出; 內部函數(不入JSDoc); fsx供測試注入
 //供轉檔後比對fpOut是否為本次所寫: 前後相同者為未被寫過之舊檔. 轉檔器報success而實際未寫fpOut時, 既有之同名舊檔(非空)若不比對, judgeConvertFile會以舊檔通過
 function getFileStamp(fp, fsx = fs) {
     try {
         return toStamp(fsx.statSync(fp, { bigint: true }))
     }
     catch (err) {
-        return ''
+        return err.code === 'ENOENT' || err.code === 'ENOTDIR' ? '' : null
     }
 }
 
 
 //judgeConvertFile, exe報成功後另驗輸出檔: fpOut須為存在且大小>0之檔案, 否則視為失敗, 內部函數(不入JSDoc), 回傳{ ok, msg }
-//stampBefore為轉檔前fpOut之狀態戳(getFileStamp; ''或不給表轉檔前不存在或讀不到), fpOut之狀態戳與之相同者(本次未被寫過之舊檔)亦視為失敗
+//stampBefore為轉檔前fpOut之狀態戳(getFileStamp; ''或不給表轉檔前不存在; 讀不到者已由backupOutput判為失敗而不轉檔), fpOut之狀態戳與之相同者(本次未被寫過之舊檔)亦視為失敗
 //檔案狀態只讀一次, 存在, 大小與狀態戳皆依同一次之結果判定; 讀不到即視為失敗
 //失敗訊息為固定說明, 不回顯路徑; fsx供測試注入
 function judgeConvertFile(fp, stampBefore, fsx = fs) {

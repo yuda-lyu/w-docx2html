@@ -52,11 +52,10 @@ describe(`bin/manifest.json`, function() {
         }
     })
 
-    it(`should keep the legacy file src/docx2html.exe identical to bin/ (S2 舊版相容)`, async function() {
-        //舊版於執行時自主幹src/docx2html.exe下載, 該檔須保留於repo且與bin/之檔位元相同
+    it(`should keep the legacy file src/docx2html.exe fixed to the executable of version 1.0.99 (S2 舊版相容)`, async function() {
+        //舊版於執行時自主幹src/docx2html.exe下載, 且只認離開碼0(1.0.99以前之執行檔失敗時離開碼亦為0); bin/之執行檔失敗時離開碼為1, 換入會改變舊版之行為, 故該檔固定不再更新
         let a = await fsGetBinManifestEntry('src/docx2html.exe')
-        let b = await fsGetBinManifestEntry('bin/docx2html.exe')
-        assert.strict.deepStrictEqual([a.sha256, a.size], [b.sha256, b.size])
+        assert.strict.deepStrictEqual([a.sha256, a.size], ['2a34ef38d2ad8e4d9df2c1b0117528198da7b1fe46eaca3101a3ee36a8df79bb', 9515276])
     })
 
     it(`should not pack external executables into the npm package, only bin/manifest.json (S1, T1)`, function() {

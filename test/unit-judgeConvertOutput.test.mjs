@@ -5,10 +5,10 @@ import judgeConvertOutput, * as jco from '../src/judgeConvertOutput.mjs'
 
 //經命名空間取用: 缺某個匯出時只使用到它之案轉紅, 不使整檔載入失敗
 let { judgeConvertFile, getFileStamp } = jco
-let judgeProcessError = (v) => jco.judgeProcessError(v)
+let judgeProcessError = (v, timeout = 5000) => jco.judgeProcessError(v, timeout)
 
 
-//純函數測試(不需Word): docx2html.exe不論成敗離開碼皆為0, 成敗只能依輸出判定(R-CONVERT-RESULT-01)
+//純函數測試(不需Word): docx2html.exe之輸出與離開碼之判定(R-CONVERT-RESULT-01): 成功為單行success且離開碼0, 失敗為單行`error: <原因>`且離開碼1
 describe('judgeConvertOutput', function() {
 
     let prefix = '[E_CONVERT_FAILED] '
@@ -21,7 +21,8 @@ describe('judgeConvertOutput', function() {
             assert.strict.deepStrictEqual(judgeConvertOutput('success'), { ok: true, msg: '' })
         })
 
-        it('tolerates extra lines around the success line, e.g. the stderr note "Word instance is kept since ..." merged by execProcess (R02, R-WORD-02)', function() {
+        it('tolerates extra lines around the success line, e.g. the stderr notes "Word instance is kept since ..." and "save retry ..." merged by execProcess (R02, R-WORD-02, R-WORD-15)', function() {
+            assert.strict.equal(judgeConvertOutput('save retry 1/5 after 375 ms since SaveAs2 failed with -2146823132\r\nsuccess\r\n').ok, true)
             assert.strict.equal(judgeConvertOutput('Word instance is kept since 1 document(s) opened by another client\r\nsuccess\r\n').ok, true)
             assert.strict.equal(judgeConvertOutput('success\r\nWord instance is kept since its documents can not be checked\r\n').ok, true)
             assert.strict.equal(judgeConvertOutput('\r\n\r\n  success  \r\nanother line\r\n').ok, true)
@@ -40,7 +41,7 @@ describe('judgeConvertOutput', function() {
 
     })
 
-    describe('failure reported by the exe (the "error:" line, exit code 0)', function() {
+    describe('failure reported by the exe as an "error:" line', function() {
 
         it('judges the exe output "error: ..." as failure with the code and the exe diagnosis (R01)', function() {
             let r = judgeConvertOutput(`error: (-2147352567, 'Exception occurred.', (0, 'Microsoft Word', 'The file is corrupt.', 'wdmain11.chm', 25272, -2146822496), None)\r\n`)
@@ -116,18 +117,58 @@ describe('judgeConvertOutput', function() {
 })
 
 
-//轉檔器未正常結束時之訊息(R-CONVERT-RESULT-01 規則8): 輸入為wsemi execProcess之reject字串
+//轉檔器離開碼非0, 逾時或未能啟動時之訊息(R-CONVERT-RESULT-01 規則8): 輸入為wsemi execProcess之reject字串
+//  離開碼非0為`code[N]:\n<輸出>`, 時限到為`timeout[N ms]:\n<輸出>`, 未能啟動為`spawn[碼]:\n<訊息>`
 describe('judgeProcessError', function() {
 
-    it('turns an exit code other than 0 into "[E_CONVERT_FAILED] ..." with the exit code only', function() {
-        let msg = (code) => `[E_CONVERT_FAILED] docx2html.exe ended abnormally (exit code ${code})`
+    let prefix = '[E_CONVERT_FAILED] '
+    let reasonWord = `(-2147352567, '發生例外狀況。', (0, 'Microsoft Word', '檔案似乎已毀損。', 'wdmain11.chm', 25272, -2146822496), None)`
+
+    it('takes the reason of the "error:" line out of a non-zero exit code, in the same form as with exit code 0 (R01)', function() {
+        assert.strict.equal(judgeProcessError(`code[1]:\nerror: ${reasonWord}\r\n`), `${prefix}${reasonWord}`)
+        assert.strict.equal(judgeProcessError('code[1]:\nerror: invalid length of argv\r\n'), `${prefix}invalid length of argv`)
+        assert.strict.equal(judgeProcessError('code[1]:\nerror: \r\n'), `${prefix}docx2html.exe reported an error`)
+        assert.strict.equal(judgeProcessError('code[1]:error: x'), `${prefix}x`)
+        assert.strict.equal(judgeProcessError(`code[1]:\nerror: ${reasonWord}\r\n`), judgeConvertOutput(`error: ${reasonWord}\r\n`).msg)
+    })
+
+    it('does not add the stderr notes nor any other output to a reason that is not a timeout (R04)', function() {
+        let out = [
+            'code[1]:',
+            'save retry 1/5 after 375 ms since SaveAs2 failed with -2146823132',
+            'Word instance is kept since 1 document(s) opened by another client',
+            'C:\\SECRET\\in.docx',
+            'error: x',
+            '',
+        ].join('\r\n')
+        assert.strict.equal(judgeProcessError(out), `${prefix}x`)
+        assert.strict.equal(judgeProcessError('code[1]:\nWord instance is terminated\nerror: a TimeoutError: b'), `${prefix}a TimeoutError: b`)
+    })
+
+    it('R-WORD-10: adds what the converter did with its Word instance when the reason is the time limit', function() {
+        let mk = (...vs) => ['code[1]:', ...vs, ''].join('\r\n')
+        let e = 'error: TimeoutError: conversion exceeded 5000 ms'
+        let r = `${prefix}TimeoutError: conversion exceeded 5000 ms`
+        assert.strict.equal(judgeProcessError(mk('Word instance is terminated', e)), `${r} (Word instance is terminated)`)
+        assert.strict.equal(judgeProcessError(mk(e, 'Word instance is kept since 1 document(s) opened by another client')), `${r} (Word instance is kept since 1 document(s) opened by another client)`)
+        assert.strict.equal(judgeProcessError(mk('Word instance a', 'C:\\SECRET', e, 'Word instance b')), `${r} (Word instance a; Word instance b)`)
+        assert.strict.equal(judgeProcessError(mk('save retry 1/5', e)), r)
+    })
+
+    it('gives a fixed reason with the exit code when the converter died without an "error:" line, and does not echo its output (R03, R04)', function() {
+        let msg = (code) => `${prefix}docx2html.exe ended abnormally (exit code ${code})`
         assert.strict.equal(judgeProcessError('code[1]:\nTraceback (most recent call last): C:\\SECRET\\x.py'), msg(1))
+        assert.strict.equal(judgeProcessError('code[1]:\nsuccess\r\n'), msg(1))
         assert.strict.equal(judgeProcessError('code[3221225477]:\n'), msg(3221225477))
         assert.strict.equal(judgeProcessError('code[null]:\n'), msg(null)) //因訊號結束
     })
 
+    it('R-WORD-08: reports the backup time limit as a timeout, with opt.timeout rather than the backup limit', function() {
+        assert.strict.equal(judgeProcessError('timeout[65000ms]:\nsave retry 1/5'), `${prefix}TimeoutError: conversion exceeded 5000 ms (docx2html.exe did not end by itself and is terminated, its Word instance may be left)`)
+    })
+
     it('keeps the message of a converter that could not be started', function() {
-        for (let v of ['spawn[ENOENT]:\noperation failed (code ENOENT)', 'spawn[EPERM]:\ncode[1]:\n']) {
+        for (let v of ['spawn[ENOENT]:\noperation failed (code ENOENT)', 'spawn[EPERM]:\ncode[1]:\n', 'x code[1]:\nerror: x', 'x timeout[1ms]:\n', '']) {
             assert.strict.equal(judgeProcessError(v), v)
         }
     })
@@ -222,6 +263,21 @@ describe('judgeConvertFile', function() {
             let fp = path.join(fdt, 'ok.html')
             for (let v of ['', undefined, null, 0, {}]) {
                 assert.strict.deepStrictEqual(judgeConvertFile(fp, v), { ok: true, msg: '' }, String(typeof v))
+            }
+        })
+
+        it('getFileStamp tells a file that does not exist from one whose state can not be read', function() {
+            let boom = (code) => ({
+                statSync: () => {
+                    throw Object.assign(new Error('boom'), code === undefined ? {} : { code })
+                },
+            })
+            assert.strict.equal(getFileStamp(path.join(fdt, 'missing.html')), '')
+            assert.strict.equal(getFileStamp(path.join(fdt, 'one.html', 'under-a-file.html')), '') //上層為檔案
+            assert.strict.equal(getFileStamp('x', boom('ENOENT')), '')
+            assert.strict.equal(getFileStamp('x', boom('ENOTDIR')), '')
+            for (let code of ['EPERM', 'EACCES', 'EBUSY', 'UNKNOWN', undefined]) {
+                assert.strict.equal(getFileStamp('x', boom(code)), null, String(code))
             }
         })
 
