@@ -205,6 +205,41 @@ describe('docx2html.py(以假Word物件驗證, 不啟動Word)', function() {
         ])
     })
 
+    //openFailed, 開輸入檔時Word拋錯之輸出; notOpened, 未開啟文件之輸出
+    let openFailed = (err) => ({ code: 1, out: [`error: ${reasonOf(-2146822286, 'Word 無法開始事件。')}`], err })
+    let notOpened = (msg, err) => ({ code: 1, out: [`error: ${msg}`], err })
+    let kept = 'Word instance is kept since 1 document(s) opened by another client'
+
+    it('R-WORD-02, 16 開輸入檔拋錯或回傳空值而該檔其實已開啟: 關閉該檔並結束Word, 原來之失敗原因不變; 關不掉或Quit拋錯者照常回收', async function() {
+        this.timeout(120000)
+        await assertClosing([
+            ['open-raises', openFailed(['quit', 'word alive'])], //沒有開啟者
+            ['open-raises,opened', openFailed(['quit', 'word alive'])],
+            ['open-none,opened', notOpened('Word returned no document and no reason, a common cause is that the full path is too long (Word opens paths of up to 259 characters)', ['quit', 'word alive'])],
+            ['open-raises,opened,close-raises', openFailed(['quit', 'word gone'])],
+            ['open-raises,opened,close-raises,quit-raises', openFailed(['quit', 'Word instance is terminated', 'word gone'])],
+        ])
+    })
+
+    it('R-WORD-02, 16 開輸入檔拋錯而該檔其實已開啟, 其後列舉文件不返回或讀取失敗: 至多逾收尾之上限即結束Word, 原來之失敗原因不變', async function() {
+        this.timeout(120000)
+        await assertClosing([
+            ['open-raises,opened,list-hangs', openFailed(['Word instance is terminated', 'word gone'])],
+            ['open-raises,opened,busy', openFailed(['Word instance is terminated', 'word gone'])],
+            ['open-raises,opened,busy-first', openFailed(['Word instance is terminated', 'word gone'])], //其後讀得到者亦不可把該檔當成他人之文件
+            ['open-raises,opened,busy-first,other-window', openFailed([kept, 'word alive'])],
+            ['open-raises,opened,gone-exits', openFailed(['word gone'])], //實例已失聯者先等其自行結束, 不強制結束
+        ])
+    })
+
+    it('R-WORD-02, 16 他人之文件不受影響: 開輸入檔拋錯時他人另開之文件不關閉且保留Word; 開檔前他人已開同名文件者, 不開檔亦不關閉它', async function() {
+        this.timeout(120000)
+        await assertClosing([
+            ['open-raises,opened,other-doc', openFailed([kept, 'word alive'])],
+            ['before', notOpened('a document with the same file name has already been opened in this Word instance by another client', [kept, 'word alive'])],
+        ])
+    })
+
     it('R-WORD-02 Close, Quit或釋放COM物件不返回而未給時限者, 逾收尾之上限即結束Word並照原結果回報', async function() {
         this.timeout(120000)
         await assertClosing([

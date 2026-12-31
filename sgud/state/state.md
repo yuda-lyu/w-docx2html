@@ -2,14 +2,15 @@
 
 本檔記 w-docx2html 各功能之**現況**(做到哪裡、對應之規則帳本條目與測試檔、已知缺口與待辦、最近一次驗證);只記現況、不寫過程(過程見 `sgud/exp/experience.md`).
 
-## 最近一輪(2026-12-31,dh2037;晚於 1.0.99)
+## 最近一輪(2027-01-01;晚於 1.0.100)
 
+- 開檔拋錯而文件其實已開啟者(實測字級 1638 點之輸入)由收尾關閉,不再留下 Word;他人先前已於同一實例開同名文件者不開檔(R-WORD-10、16).共通檔 `srcPython/wordGuard.py` 隨之改版(sha256 `61fdfbec0c27ab4994bffc9a72407f913a67bd98070c84a550a0d40fa0c56215`),四個以 COM 驅動 Word 之轉檔器皆已換成同一檔(回饋 #33).`bin/docx2html.exe` 已重建.
 - 轉檔器改用共通檔 `wordGuard.py`(時限、到時回收 Word、結束方式),失敗離開碼 1、輸出 utf-8;另存衝突有界重試;`opt.timeout`;轉檔失敗還原既有之輸出;同檔判定改用 wsemi `fsIsSameFile`;套件不自行輸出至主控台.
 - 轉檔之成敗已定而 Word 關不掉者(停在對話框、沒有回應)由轉檔器結束它,原來之成敗與原因不變(R-WORD-02〈收尾〉);`opt.execFontGrow` 過大即屬此種,限制已載於 README 與 JSDoc,不加上限檢查.
-- 共通檔 `srcPython/wordGuard.py` 於本套件改版(增 `recover` 與收尾上限);w-html2docx、w-docx2pdf、w-docx-split 於其後之發布換成同一檔(回饋 #30).
-- 最近一次全套驗證: 2026-12-31 `npm test` 為 197 passing、1 pending(檔案符號連結之案,本機無建立權限)、0 failing.
+- 最近一次全套驗證: 2027-01-01 `npm test` 為 212 passing、1 pending、0 failing(略過者為檔案符號連結之案,本機無建立權限).
 - 測試之已知缺口: 全套執行時桌面會短暫出現 Word 之訊息框兩次:⑦(時限於開檔期間到)約 3.6 秒,⑬(字級放大過大)約 0.03 秒.前者因伺服器扣住附加範本而起,尚無不顯示之造法.
-- `bin/manifest.json` 之 `commit` 已指向含現行 `bin/docx2html.exe` 之提交,自 GitHub 下載之雜湊相符.
+- `bin/manifest.json` 已指向含現行 `bin/docx2html.exe`(sha256 `8946dbad…`)之提交,自 GitHub 取得之內容與清單相符(換版次序:先提交並推出執行檔,再以 `toolg/genBinManifest.mjs` 重產清單,重跑全套後發布).
+- JS 端後備時限結束轉檔器時,系統暫存夾內留下一個 `_MEI*`(README〈已知限制〉);`execProcess` 之 `useTmpFolder` 不採用(2027-01-01 裁定),因 Word 繼承轉檔器之 `TEMP`,其自身之暫存檔會落入該專用夾並隨之被刪.
 - 含連結圖之 docx 於開檔時跳出可見對話框:維持現狀(主控 2026-12-31;README〈已知限制〉,回饋 #24),另評估於入口提前拒絕.
 
 ## docx 轉 html(`WDocx2html`)
@@ -36,9 +37,9 @@
 | 項目 | 現況 | 規則 | 測試 |
 | --- | --- | --- | --- |
 | 取得 Word | `docxToHtml` 以 `wc.DispatchEx('Word.Application')` 另起實例 | R-WORD-01 | 〈Word instance isolation〉①②④ |
-| 收尾 | `closeOwnWord` 只關本行程之文件;`countOtherDocs` 盤點他人文件(含受保護檢視),有他人文件時不 Quit 亦不結束;文件關不掉、Quit 拋錯、讀不到文件或實例失聯者由 `WordGuard.recover` 確認其結束,逾 30 秒未收尾完者由監看回收;正常者不另等 Word 之行程消失 | R-WORD-02,03 | ③④⑬;`test/unit-wordGuard.test.mjs`、`test/unit-docx2html.test.mjs` |
-| 開檔 | 輸入檔唯讀開啟;`fpOut` 即輸入檔時可寫開啟(本機不可觀察,見規則帳本);不列入最近使用清單;沒有開成而未說明原因者給明確訊息 | R-WORD-04,12,16 | ②③(c)⑤⑪ |
-| 時限、回收、結束 | 共通檔 `srcPython/wordGuard.py`(四個以 COM 驅動 Word 之轉檔器共用,須位元相同;他套件待換版,見〈最近一輪〉) | R-WORD-08~14 | ⑥~⑨;`test/unit-wordGuard.test.mjs` |
+| 收尾 | `closeOwnWord` 只關本行程之文件(含開檔拋錯而其實已開啟者);`countOtherDocs` 盤點他人文件(含受保護檢視),有他人文件時不 Quit 亦不結束;文件關不掉、Quit 拋錯、讀不到文件或實例失聯者由 `WordGuard.recover` 確認其結束,逾 30 秒未收尾完者由監看回收;正常者不另等 Word 之行程消失 | R-WORD-02,03,16 | ③④⑬⑭;`test/unit-wordGuard.test.mjs`、`test/unit-docx2html.test.mjs` |
+| 開檔 | 輸入檔唯讀開啟;`fpOut` 即輸入檔時可寫開啟(本機不可觀察,見規則帳本);不列入最近使用清單;沒有開成而未說明原因者給明確訊息;拋錯而其實已開啟者由收尾關閉 | R-WORD-04,12,16 | ②③(c)⑤⑪⑭ |
+| 時限、回收、結束 | 共通檔 `srcPython/wordGuard.py`(四個以 COM 驅動 Word 之轉檔器共用,位元相同) | R-WORD-08~14 | ⑥~⑨;`test/unit-wordGuard.test.mjs` |
 | 另存衝突 | 兩個錯誤碼至多重試 5 次,間隔 300 毫秒乘以 [1,2);真 Word 同刻另存 200 次未見衝突(0/200) | R-WORD-15 | ⑩;`test/unit-docx2html.test.mjs` |
 
 - 已知限制: 他行程(舊寫法)先 Quit 本行程之實例,或取用本行程已開之同一文件物件時,本行程仍會失敗或關掉該文件,須對方改用 `DispatchEx`;盤點與 Quit 之間他人仍可連入;未逾時而保留實例時之 stderr 提示 JS 端不轉出;`DispatchEx` 本身於取得控制代碼前失敗時無從收尾;轉檔器自己被外部強制結束時,其所起之 Word 留在背景;轉檔失敗當下 Word 之對話框會短暫出現(隨即與 Word 一併結束).
@@ -46,7 +47,7 @@
 
 ## 外部執行檔 `docx2html.exe`(R-BIN-DOCX2HTML-01)
 
-- 現況: 釘選模式: `bin/docx2html.exe`(sha256 `c0ba797051d486eec0ddbd6c8dca70aaf3b52e31d55949ba1a535f62e398f811`,9744379 位元組)＋`bin/manifest.json`(由 `toolg/genBinManifest.mjs` 產生)＋`src/ensureBins.mjs`(只把使用端之 `opt` 以 `callerOpt` 交給 wsemi `fsEnsureBins`,由其檢測).`WDocx2html()` 經 `ensureBins({ names: 'docx2html.exe' })` 取得路徑;`WDocx2html.ensureBins` 與 `src/ensureBins.mjs` 供部署前預先取得;`autoDownloadFiles()` 保留為相容層.重建以 `srcPython/build.bat`.
+- 現況: 釘選模式: `bin/docx2html.exe`(sha256 `8946dbada1844097f20ab60524207a11bb4868d465d737fd8f8739b52f35fdd7`,9745523 位元組)＋`bin/manifest.json`(由 `toolg/genBinManifest.mjs` 產生)＋`src/ensureBins.mjs`(只把使用端之 `opt` 以 `callerOpt` 交給 wsemi `fsEnsureBins`,由其檢測).`WDocx2html()` 經 `ensureBins({ names: 'docx2html.exe' })` 取得路徑;`WDocx2html.ensureBins` 與 `src/ensureBins.mjs` 供部署前預先取得;`autoDownloadFiles()` 保留為相容層.重建以 `srcPython/build.bat`.
 - 舊版相容: `src/docx2html.exe` 固定為 1.0.99 之執行檔(sha256 `2a34ef38…`),供舊版自主幹下載,不隨 `bin/` 更新,不入 npm 包;至舊版淘汰後移除(另案).
 - 離線缺檔(`E_OFFLINE_MISSING`)之訊息不含 sha256 與路徑,`WDocx2html()` 之字串只含檔名與「呼叫 `ensureBins()` 讀 `err.missing[]`」之固定說明.
 - 測試: `test/unit-binManifest.test.mjs`、`test/unit-ensureBins.test.mjs`(本機 HTTP `127.0.0.1:8951`、不連外網;子行程工具 `test/tools/ensureBinsChild.mjs`)、`test/unit-ensureBinsOpt.test.mjs`.

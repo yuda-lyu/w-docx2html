@@ -95,13 +95,14 @@ let nsPic = 'xmlns:wp="http://schemas.openxmlformats.org/drawingml/2006/wordproc
 let picture = `<w:p><w:r><w:drawing><wp:inline ${nsPic} distT="0" distB="0" distL="0" distR="0"><wp:extent cx="914400" cy="914400"/><wp:docPr id="1" name="Picture 1"/><a:graphic><a:graphicData uri="http://schemas.openxmlformats.org/drawingml/2006/picture"><pic:pic><pic:nvPicPr><pic:cNvPr id="0" name="image1.png"/><pic:cNvPicPr/></pic:nvPicPr><pic:blipFill><a:blip r:embed="rIdImg"/><a:stretch><a:fillRect/></a:stretch></pic:blipFill><pic:spPr><a:xfrm><a:off x="0" y="0"/><a:ext cx="914400" cy="914400"/></a:xfrm><a:prstGeom prst="rect"><a:avLst/></a:prstGeom></pic:spPr></pic:pic></a:graphicData></a:graphic></wp:inline></w:drawing></w:r></w:p>`
 
 
-function paragraph(text) {
-    return `<w:p><w:r><w:t xml:space="preserve">${esc(text)}</w:t></w:r></w:p>`
+//paragraph, size大於0時為字級(點)
+function paragraph(text, size = 0) {
+    return `<w:p><w:r>${size > 0 ? `<w:rPr><w:sz w:val="${size * 2}"/></w:rPr>` : ''}<w:t xml:space="preserve">${esc(text)}</w:t></w:r></w:p>`
 }
 
 
-function build(texts, { templateUrl = '', image = null } = {}) {
-    let body = `${image ? picture : ''}${texts.map(paragraph).join('')}`
+function build(texts, { templateUrl = '', image = null, size = 0 } = {}) {
+    let body = `${image ? picture : ''}${texts.map((v) => paragraph(v, size)).join('')}`
     let hasSettings = templateUrl !== ''
     let relsOf = (s) => `<?xml version="1.0" encoding="UTF-8" standalone="yes"?><Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships">${s}</Relationships>`
     let relsDoc = relsOf([
@@ -123,7 +124,7 @@ function build(texts, { templateUrl = '', image = null } = {}) {
 }
 
 
-//genDocx, 寫出含texts各段落之docx, 回傳fp; opt.templateUrl給定時附加範本指向該網址, opt.image(png之Buffer)給定時首段前加一張內嵌圖
+//genDocx, 寫出含texts各段落之docx, 回傳fp; opt.templateUrl給定時附加範本指向該網址, opt.image(png之Buffer)給定時首段前加一張內嵌圖, opt.size給定時各段落為該字級(點)
 function genDocx(fp, texts, opt) {
     fs.mkdirSync(path.dirname(fp), { recursive: true })
     fs.writeFileSync(fp, build(texts, opt))

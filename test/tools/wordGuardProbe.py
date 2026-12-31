@@ -77,16 +77,19 @@ def runScenario(name, fpWg, fd, pidWord):
     elif name in ('open-none', 'open-raised'):
         #開檔沒有開成而於關閉期間到時: 他人於同一實例所開之同名文件不得當成本行程正在開啟者
         app = Opener(None if name == 'open-none' else OSError('x'))
+        wg.listWordWindows = lambda pid=None: []
         g.begin(ms, [fpTpl, fpOut])
         attach()
         g.hwnds = []
-        wg.listWordWindows = lambda pid=None: [{'hwnd': 2, 'pid': 0, 'title': 'tpl.docx - Word'}]
         try:
             g.openDoc(app, fpTpl, True)
         except Exception:
             pass
+        wg.listWordWindows = lambda pid=None: [{'hwnd': 2, 'pid': 0, 'title': 'tpl.docx - Word'}]
         g.conclude('error: X: y')
         hang()
+    elif name in NAMES_RAISED:
+        runRaised(name, wg, g, attach, fpTpl, [fpTpl, fpOut], ms)
     elif name == 'recovery':
         #文件復原之紀錄: 由認定行程起至到時清除止. 認定當下已有之KEY_BEFORE(他人先前所留, 行程代號已被新起之Word改為自己)不動, 其後才有之本次者移除
         reg = FakeReg({'DisabledItems': {}, 'DocumentRecovery': {}, KEY_BEFORE: {'v': recoveryItem(pidWord, fpTpl)}})
@@ -162,6 +165,69 @@ def runScenario(name, fpWg, fd, pidWord):
     elif name in NAMES_CLOSING:
         runClosing(name, wg, g, attach, windowsOwn, [fpTpl, fpOut], fd)
     print('not reached')
+
+
+#開檔拋錯而文件其實已開啟, 或開檔前他人已開同名文件, 其後到時之情境
+NAMES_RAISED = ('raised-opened', 'raised-opened-late', 'raised-before', 'opening-own', 'raised-registering', 'raised-judging')
+
+
+def runRaised(name, wg, g, attach, fp, fps, ms):
+    #各視窗: BLANK為沒有文件時之視窗(第一份文件沿用之), OWN為本行程所開者, OTHER為他人所開之同名文件; 皆於Open期間或其前後才出現
+    BLANK, OWN, OTHER = [{'hwnd': h, 'pid': 0, 'title': v} for h, v in ((1, 'Word'), (1, 'tpl.docx  -  相容模式 - Word'), (2, 'tpl.docx - Word'))]
+    wins = [OTHER] if 'before' in name else [BLANK]
+    judging, opened = threading.Event(), threading.Event()
+    main = threading.get_ident()
+
+    def listWins(pid=None):
+        if name == 'raised-judging' and threading.get_ident() != main:
+            #另一執行緒之判定已開始(已讀登記), 此時本執行緒才開始開檔; 開檔須等判定完成, 故此處等不到它
+            judging.set()
+            opened.wait(1)
+        return list(wins)
+
+    wg.listWordWindows = listWins
+    hang = lambda: threading.Event().wait(30)
+
+    class App:
+        def Open(self, *args):
+            wins[:] = [w for w in wins if w is not BLANK] + [OWN]
+            opened.set()
+            if name.startswith('opening-'):
+                hang()
+            raise OSError('x')
+
+    app = App()
+    app.Documents = app
+
+    class Hwnds(list):
+        #視窗登記之後, 「正在開啟」取消之前, 另一執行緒恰於此時判定(到時); 判定須等登記完成, 故此處等不到它
+        def extend(self, vs):
+            super().extend(vs)
+            wins.append(OTHER)
+            self.t = threading.Thread(target=g._recoverSafely, daemon=True)
+            self.t.start()
+            self.t.join(1)
+
+    isRace = name in ('raised-registering', 'raised-judging')
+    g.begin(ms if not isRace else 5000, fps)
+    attach()
+    g.hwnds = Hwnds() if name == 'raised-registering' else []
+    if name == 'raised-judging':
+        t = threading.Thread(target=g._recoverSafely, daemon=True)
+        t.start()
+        judging.wait(10)
+    try:
+        g.openDoc(app, fp, True)
+    except (OSError, wg.WordOpenError):
+        pass
+    if name == 'raised-opened-late':
+        wins.append(OTHER) #拋錯之後他人才開之同名文件
+    if isRace:
+        (t if name == 'raised-judging' else g.hwnds.t).join(20)
+        g.conclude('error: X: y')
+        g.finish()
+        g.exit('error: X: y')
+    hang()
 
 
 #收尾(結果已定之後)未能正常完成或停住之情境
@@ -423,9 +489,12 @@ def main(fpWg, fdRoot):
     res['openOwnerFiles'] = [n1, [os.path.basename(v) for v in g.ownerFiles], g.fpOpening]
 
     #openDoc: 沒有開成者(Open回傳空值, 拋錯)之例外, stderr, 開啟當下與其後之登記; fp帶資料夾名, 供驗訊息不含路徑
+    listReal = wg.listWordWindows
+
     def openWith(r, readOnly):
         g = wg.WordGuard()
         app = Opener(r, g)
+        wg.listWordWindows = lambda pid=None: []
         err = io.StringIO()
         e1 = None
         with contextlib.redirect_stderr(err):
@@ -437,6 +506,97 @@ def main(fpWg, fdRoot):
 
     res['openNone'] = [openWith(None, v) for v in (True, False)]
     res['openRaised'] = openWith(OSError('from Word'), True)
+
+    #openDoc與getRaisedDocs: 開檔拋錯或回傳空值而文件其實已開啟者, 與他人之同名文件之分辨
+    #  before, after為開檔前後之視窗[代號, 標題]; docs為收尾時實例內之文件[代號, 路徑, 名稱], 名稱供辨認所得者; r為Open之回傳(數字為視窗代號, 'no-window'為取不到代號之文件)或拋出之例外
+    fpC = os.path.join(fdRoot, 'c.docx')
+    fpOther = os.path.join(fdRoot, 'other', 'c.docx')
+
+    class Doc:
+        def __init__(self, hwnd, fp='', name=''):
+            self.FullName = fp
+            self.name = name
+            if hwnd != 'no-window':
+                self.ActiveWindow = self
+                self.Hwnd = hwnd
+
+    class Docs:
+        #fails為列舉時先拋錯之次數; calls為列舉之次數; opens為開檔之次數
+        def __init__(self, r, docs, fails):
+            self.r, self.docs, self.fails, self.calls, self.opens = r, docs, fails, 0, 0
+
+        def Open(self, *args):
+            self.opens += 1
+            wins[0] = wins[1]
+            if isinstance(self.r, Exception):
+                raise self.r
+            return None if self.r is None else Doc(self.r)
+
+        def __iter__(self):
+            self.calls += 1
+            if self.calls <= self.fails:
+                raise OSError('busy')
+            return iter([Doc(*v) for v in self.docs])
+
+    def raised(r, before, after, docs=(), fails=0, titleBase='Word', own=(), pid=7, readOnly=True):
+        #回傳[例外, 登記之視窗, 收尾時應關閉之文件, 列舉文件之次數, 等待之秒數, stderr, 正在開啟之登記, 所列視窗之行程, 開檔之次數, 登記之~$檔數]
+        wins[:] = [[{'hwnd': h, 'pid': 7, 'title': t} for h, t in vs] for vs in (before, after)]
+        pids = []
+        wg.listWordWindows = lambda pid=None: (pids.append(pid), wins[0])[1]
+        g = wg.WordGuard()
+        g.pid = pid
+        g.titleBase = titleBase
+        g.hwnds = list(own)
+        app = Docs(r, docs, fails)
+        app.Documents = app
+        err = io.StringIO()
+        e1 = None
+        sleeps = []
+        sleepReal, time.sleep = time.sleep, sleeps.append
+        try:
+            with contextlib.redirect_stderr(err):
+                try:
+                    g.openDoc(app, fpC, readOnly)
+                except Exception as e:
+                    e1 = e
+                ds = g.getRaisedDocs(app)
+        except Exception as e:
+            return f'{type(e).__name__}: {e}'
+        finally:
+            time.sleep = sleepReal
+        return [str(e1) if e1 is not None else '', g.hwnds, ds if ds is None else [d.name for d in ds], app.calls, sleeps, err.getvalue().splitlines(), g.fpOpening, sorted(set(pids), key=str), app.opens, len(g.ownerFiles)]
+
+    wins = [[], []]
+    E = OSError('from Word')
+    BLANK = [1, 'Word'], [9, '']
+    OWN = [1, 'c.docx  -  相容模式 - Word'], [9, '']
+    OTHER = [2, 'c.docx - Word']
+    res['raised'] = {
+        'opened': raised(E, BLANK, OWN, [[1, fpC, 'own']]),
+        'opened-none': raised(None, BLANK, OWN, [[1, fpC, 'own']]),
+        'opened-new-window': raised(E, [[5, 'tpl.docx - Word']], [[5, 'tpl.docx - Word'], [6, 'C - Word']], [[5, os.path.join(fdRoot, 'tpl.docx'), 'tpl'], [6, fpC.upper(), 'own']], own=[5]), #不顯示副檔名, 大小寫不同
+        'not-opened': raised(E, BLANK, BLANK, [[3, fpC, 'late']]),
+        'not-opened-blank': raised(E, [], [[5, 'C Word']], [[5, fpC, 'x']], titleBase='C Word'), #沒有文件之視窗之標題恰以檔名開頭
+        'other-before': raised(2, [OTHER], [OTHER], [[2, fpC, 'other']]),
+        'other-before-writable': raised(2, [OTHER], [OTHER], [[2, fpC, 'other']], readOnly=False),
+        'other-before-no-ext': raised(2, [[2, 'C - Word']], [[2, 'C - Word']], [[2, fpC, 'other']]),
+        'other-name-before': raised(1, [[2, 'letter.docx - Word']], [[2, 'letter.docx - Word'], OWN[0]]), #他人先前已開他種檔名者照常開檔
+        'other-during': raised(E, BLANK, [OTHER, OWN[0]], [[2, fpOther, 'other'], [1, fpC, 'own']]), #開檔期間他人亦開同名者: 視窗無從分辨而不登記, 路徑可分辨
+        'other-name-during': raised(E, BLANK, [[1, 'letter.docx - Word'], [9, '']], [[1, os.path.join(fdRoot, 'letter.docx'), 'other']]), #開檔期間他人開了他種檔名者
+        'other-late': raised(E, BLANK, OWN, [[1, fpOther, 'moved'], [3, fpC, 'late']]),
+        'busy': raised(E, BLANK, OWN, [[1, fpC, 'own']], fails=9),
+        'busy-always': raised(E, BLANK, OWN, [[1, fpC, 'own']], fails=99),
+        'unidentified': raised(E, BLANK, OWN, [[1, fpC, 'own']], pid=0),
+        'ok': raised(1, BLANK, OWN),
+        'ok-again': raised(1, OWN, OWN, own=[1]), #本行程自己已開者
+        'ok-no-window': raised('no-window', BLANK, OWN),
+        #行程未認定者: 所列含其他Word(如使用者自己者)之同名文件, 照常開檔而只比對其視窗
+        'unidentified-ok': raised(1, [OTHER], [OTHER, OWN[0]], pid=0),
+        'unidentified-is-other': raised(2, [OTHER], [OTHER], [[2, fpC, 'other']], pid=0),
+        'unidentified-other': raised(E, [OTHER], [OTHER], [[2, fpC, 'other']], pid=0),
+        'unidentified-other-and-opened': raised(E, [OTHER], [OTHER, OWN[0]], [[2, fpC, 'other'], [1, fpC, 'own']], pid=0),
+    }
+    wg.listWordWindows = listReal
 
     #attach: 設定值; 認定失敗不影響轉檔
     err = io.StringIO()
@@ -492,6 +652,7 @@ def main(fpWg, fdRoot):
         (W('tpl.docx - Word', '', 'letter.docx - Word'), [1], ''),
         (W('a - Word', 'b - Word'), [], ''),
         ([], [1], ''),
+        (W('tpl.docx - Word', '', 'src.html - Word'), [1], 'C:/x/SRC.HTML'), #檔名之大小寫不同
     )]
 
     #行程資訊: 以本行程與一個帶/Automation之子行程驗
@@ -607,7 +768,7 @@ def main(fpWg, fdRoot):
 
     #收尾之各情境, 於前一批結束後才起, 免同時起過多行程
     res['closingDefaults'] = [getattr(wg, k, None) for k in ('QUIT_GRACE', 'CLOSE_LIMIT')]
-    for s in [startScenario(name, fpWg, fdRoot) for name in NAMES_CLOSING]:
+    for s in [startScenario(name, fpWg, fdRoot) for name in NAMES_CLOSING + NAMES_RAISED]:
         res['s_' + s['name']] = endScenario(s)
 
     print(json.dumps(res)) #ASCII輸出(含\uXXXX跳脫), 不受管線字碼頁影響
