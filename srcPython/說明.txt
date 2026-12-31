@@ -3,16 +3,28 @@
 
 1.可先用一般編譯方式產生spec檔: pyinstaller -F docx2html.py，就會產生docx2html.spec
 
-2.若有需要修改spec後，編譯指令改為對spec檔編譯: pyinstaller build.spec
+2.若有需要修改spec後，編譯指令改為對spec檔編譯: python -m PyInstaller docx2html.spec --noconfirm --clean --distpath ..\bin (於srcPython內執行)
 
-3.使用build.bat進行編譯
+3.使用build.bat進行編譯(依docx2html.spec, 直接輸出至..\bin\docx2html.exe; ..\src\docx2html.exe供舊版套件下載, 內容固定於1.0.99, 不得覆寫, 見sgud規則R-BIN-DOCX2HTML-01)
 
-8.編譯完複製docx2html.exe至bin，使用bin\run.bat執行，傳入的b64可將物件
+4.wordGuard.py為時限, 結束Word與清理之共通檔, 供多個轉檔器原檔複製使用; 各轉檔器所存者須完全相同, 改動時一起換, 見sgud規則R-WORD
+
+8.執行docx2html.exe時傳入一個引數, 為下列物件序列化成JSON字串(utf-8)再轉base64者; run.bat為以python直接執行docx2html.py之例, 將其testb64換成該字串
 {
-    'fpIn':'input.html',
-    'fpOut':'output.docx'
+    "fpIn":"輸入docx檔之完整路徑",
+    "fpOut":"輸出html檔之完整路徑, 所在資料夾須已存在",
+    "execFontGrow":0,
+    "timeLimit":1800000
 }
-序列化成字串再轉base64即可
+execFontGrow為全文件放大字型次數, 不放大者給0, 不可省略; timeLimit為時限毫秒, 自docx2html.exe啟動起算, 大於0且至多2147483647之數才採用, 省略或0為不限時
+
+9.docx2html.exe之輸出(stdout與stderr皆為utf-8)
+成功: stdout印一行success, 離開碼0
+失敗: stdout印一行error: <原因>, 離開碼1; fpIn之完整路徑261字元以上者, 原因為Word returned no document and no reason, ...(260字元者為Word之「找不到您的檔案」)
+逾時: stdout印一行error: TimeoutError: conversion exceeded <毫秒> ms, 離開碼1; 所起之Word由docx2html.exe結束並清掉其於輸出夾所留之暫存檔, 無法確定可安全結束者予以保留
+stderr另有說明: Word instance is terminated(逾時, 或轉檔後文件關不掉, Word不接受結束或沒有回應, 而由docx2html.exe結束Word), Word instance is kept since <理由>(保留Word), Word instance can not be terminated與Word instance can not be recovered: <例外類別>(結束Word時失敗), <數> resiliency item(s) can not be removed(下條所述之登錄項目清不掉), save retry <次>/5 after <毫秒> ms since SaveAs2 failed with <碼>(另存衝突而重試); 不影響成敗之判定
+
+10.由docx2html.exe結束Word後(逾時, 或轉檔後無法正常結束), 另清除登錄HKCU\Software\Microsoft\Office\<版本>\Word\Resiliency中本次所造成且指向本次之檔者(StartupItems, DisabledItems, DocumentRecovery), 他人之項目不動, 見sgud規則R-WORD-11
 
 ----------------------------------------------------------------------
 參考
